@@ -85,18 +85,36 @@
             android:layout_weight="1" />
 
         <!-- Увеличение: касание — 1×, 2×, 4×; плавно — двумя пальцами по картинке. -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnZoom"
-            style="@style/Widget.Material3.Button.TonalButton"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center_horizontal"
             android:layout_marginBottom="8dp"
-            android:contentDescription="@string/zoom"
-            android:minWidth="64dp"
-            android:paddingHorizontal="16dp"
-            android:textSize="16sp"
-            android:visibility="gone" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnZoom"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:contentDescription="@string/zoom"
+                android:minWidth="64dp"
+                android:paddingHorizontal="16dp"
+                android:textSize="16sp"
+                android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDim"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="16dp"
+                android:text="@string/dim"
+                android:visibility="gone"
+                app:icon="@drawable/ic_moon" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/txtOrientWarn"
@@ -188,4 +206,26 @@
                 android:textSize="20sp" />
         </LinearLayout>
     </LinearLayout>
+
+    <!-- «Притушенный» экран: съёмка идёт, а экран почти не тратит заряд и не греет телефон. -->
+    <FrameLayout
+        android:id="@+id/dimPanel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/black"
+        android:clickable="true"
+        android:contentDescription="@string/dim_hint"
+        android:focusable="true"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/txtDim"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:layout_margin="24dp"
+            android:gravity="center"
+            android:textColor="#FF8A8A8A"
+            android:textSize="16sp" />
+    </FrameLayout>
 </FrameLayout>

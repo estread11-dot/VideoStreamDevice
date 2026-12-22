@@ -347,6 +347,9 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         binding.btnTorch.setOnClickListener { setTorch(!torchWanted) }
         setUpZoom()
         onBackPressedDispatcher.addCallback(this, backGuard)
+        onBackPressedDispatcher.addCallback(this, dimBack) // добавлен позже — срабатывает первым
+        binding.btnDim.setOnClickListener { setDimmed(true) }
+        binding.dimPanel.setOnClickListener { setDimmed(false) }
         binding.btnOverlay.setOnClickListener { openOverlaySettings() }
         OverlayStore.init(this)
         overlayOn = OverlayStore.anyVisible(this)
@@ -417,6 +420,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     override fun onStop() {
         // Приложение ушло в фон: CameraX сама закроет камеру (она привязана к жизненному циклу),
         // запись корректно завершаем, чтобы файл не повредился. Подсветка гаснет вместе с камерой.
+        setDimmed(false)
         torchTestJob?.cancel() // проверка подсветки прервана — камера вернётся в обычный режим
         stopPhoneRecording()
         stopPcRecording(chime = false)
@@ -2027,7 +2031,41 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             else -> ""
         }
         binding.txtOrientWarn.isVisible = orientationMismatch
+        binding.btnDim.isVisible = cameraOpen && !testing
+        if (dimmed) refreshDim(now)
         updateFlags()
+    }
+
+    // ---------------- Притушенный экран ----------------
+
+    /**
+     * Снимать можно только при включённом экране, а он разряжает и греет телефон сильнее всего остального.
+     * Поэтому его можно «притушить»: чёрная картинка и наименьшая яркость. На съёмку и передачу это не влияет.
+     */
+    private var dimmed = false
+    private val dimBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = setDimmed(false)
+    }
+
+    private fun setDimmed(on: Boolean) {
+        if (dimmed == on) return
+        dimmed = on
+        dimBack.isEnabled = on
+        binding.dimPanel.isVisible = on
+        window.attributes = window.attributes.apply {
+            screenBrightness = if (on) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        if (on) refreshDim(SystemClock.elapsedRealtime())
+    }
+
+    private fun refreshDim(now: Long) {
+        binding.txtDim.text = listOfNotNull(
+            binding.txtRec.text.takeIf { binding.txtRec.isVisible },
+            binding.txtMessage.text.takeIf { binding.txtMessage.isVisible },
+            getString(R.string.dim_hint),
+        ).joinToString("\n\n")
+        // Раз в минуту текст сдвигается, чтобы не оставить след на экране за долгую съёмку.
+        binding.txtDim.translationY = (now / 60_000 % 7 - 3) * 24 * resources.displayMetrics.density
     }
 
     /** Длительность записи в телефон; после остановки, пока файл дописывается, больше не растёт. */
