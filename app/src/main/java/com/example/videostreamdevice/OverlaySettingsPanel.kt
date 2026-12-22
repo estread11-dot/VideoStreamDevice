@@ -70,8 +70,7 @@ class OverlayPicker(private val activity: ComponentActivity) {
     }
 
     private fun receiver(): OverlaySettingsPanel? {
-        if (panel == null) Toast.makeText(activity, "Настройки надписей закрылись, пока вы выбирали файл. " +
-            "Откройте их и выберите файл ещё раз.", Toast.LENGTH_LONG).show()
+        if (panel == null) Toast.makeText(activity, "Настройки закрылись. Откройте их и выберите файл снова.", Toast.LENGTH_LONG).show()
         return panel
     }
 
@@ -396,7 +395,11 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
 
     fun loadLogo(uri: Uri) = load(uri, { OverlayStore.setLogo(ctx, it) }) { err ->
         if (err != null) toast(err)
-        else if (!s.logo.enabled) update { it.copy(logo = it.logo.copy(enabled = true)) }
+        else if (!s.logo.enabled && !closed) {
+            update { it.copy(logo = it.logo.copy(enabled = true)) }
+            // Раздел выключили, пока картинка загружалась: его выключатель должен показать, что логотип снова включён.
+            handler.postDelayed(rebuild, REBUILD_MS)
+        }
         refreshLogo()
         preview.invalidate()
     }
@@ -416,7 +419,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
                 val bytes = ctx.contentResolver.openInputStream(uri)?.use { readAtMost(it, OverlayStore.MAX_INPUT_BYTES + 1) }
                 if (bytes == null || bytes.isEmpty()) UNREADABLE else store(bytes)
             } catch (e: OutOfMemoryError) {
-                "Телефону не хватило памяти, чтобы открыть этот файл. Выберите файл поменьше."
+                "Телефону не хватило памяти. Выберите файл поменьше."
             } catch (e: Exception) {
                 Log.w(TAG, "load", e)
                 UNREADABLE
@@ -684,13 +687,13 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
 
     private fun withAlpha(c: Int, percent: Float) = ((percent * 2.55f).roundToInt().coerceIn(0, 255) shl 24) or (c and 0xFFFFFF)
 
+    /** Сообщения — не длиннее 55–60 знаков: Android 12 и новее показывает только две строки, остальное отрезает. */
     private fun toast(text: String) = Toast.makeText(ctx, text, Toast.LENGTH_LONG).show()
 
     companion object {
         private const val TAG = "OverlayPanel"
         private const val REBUILD_MS = 300L
-        private const val UNREADABLE = "Не удалось прочитать файл. Если он хранится в облаке, сначала скачайте его на телефон, " +
-            "потом выберите ещё раз."
+        private const val UNREADABLE = "Файл не открылся. Если он в облаке, сначала скачайте его."
 
         /** Шторка с настройками поверх экрана камеры (камера и трансляция продолжают работать). */
         fun showSheet(activity: ComponentActivity, picker: OverlayPicker): Dialog {

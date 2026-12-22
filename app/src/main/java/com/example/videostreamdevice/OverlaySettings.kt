@@ -271,7 +271,7 @@ object OverlayStore {
     const val MAX_INPUT_BYTES = 30 * 1024 * 1024
     /** Окончание недописанных файлов. */
     private const val TMP = ".tmp"
-    private const val NO_ROOM = "Не удалось сохранить файл: похоже, в памяти телефона нет места. Освободите место и попробуйте ещё раз."
+    private const val NO_ROOM = "Файл не сохранился. Освободите место в телефоне."
 
     @Volatile var settings: OverlaySettings = OverlaySettings()
         private set
@@ -343,9 +343,9 @@ object OverlayStore {
         init(ctx)
         var tmp: File? = null
         if (bytes != null) {
-            if (bytes.size > MAX_INPUT_BYTES) return "Картинка слишком большая (больше 30 МБ). Выберите файл поменьше."
+            if (bytes.size > MAX_INPUT_BYTES) return "Картинка больше 30 МБ. Выберите файл поменьше."
             val pic = decodeLogo(bytes)
-                ?: return "Не удалось прочитать картинку. Подойдут PNG (лучше с прозрачным фоном), JPEG или WebP."
+                ?: return "Картинка не открылась. Подойдут PNG, JPEG или WebP."
             tmp = save(ctx) { pic.compress(Bitmap.CompressFormat.PNG, 100, it) } ?: return NO_ROOM
         }
         synchronized(this) {
@@ -381,7 +381,7 @@ object OverlayStore {
         var tmp: File? = null
         var clean: String? = null
         if (bytes != null) {
-            if (bytes.size > MAX_INPUT_BYTES) return "Файл слишком большой (больше 30 МБ). Подойдут файлы шрифтов .ttf и .otf."
+            if (bytes.size > MAX_INPUT_BYTES) return "Файл больше 30 МБ. Подойдут файлы шрифтов .ttf и .otf."
             if (!FontCatalog.looksLikeFont(bytes)) return "Это не файл шрифта. Подойдут файлы .ttf и .otf."
             tmp = save(ctx) { it.write(bytes); true } ?: return NO_ROOM
             if (!FontCatalog.canLoad(tmp)) {
