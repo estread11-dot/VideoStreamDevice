@@ -125,7 +125,8 @@ object OverlayRenderer {
             val lines = lettering(s.caption.text, st).split('\n').map { it.trimEnd() }.dropLastWhile { it.isBlank() }
             // Подпись, набранная для горизонтального кадра, в вертикальный может не поместиться: переносим строки.
             val maxW = w - 2 * margin
-            val fit = TextFit.block(lines, st.size / 100f * short, maxW, h - 2 * margin) { Look(ctx, st, it) }
+            val maxH = h - 2 * margin - reserveTop - reserveBottom
+            val fit = TextFit.block(lines, st.size / 100f * short, maxW, maxH) { Look(ctx, st, it) }
             renderText(Look(ctx, st, fit.size), fit.lines, s.caption.anchor.align, maxW)?.let {
                 items.add(Item(it, s.caption.anchor, s.caption.opacity))
             }
