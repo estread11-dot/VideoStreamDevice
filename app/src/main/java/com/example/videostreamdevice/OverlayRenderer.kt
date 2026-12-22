@@ -82,10 +82,12 @@ object OverlayRenderer {
         if (s.ticker.visible()) {
             val st = s.ticker.style.copy(plate = false)
             // Несколько строк текста идут друг за другом через «•».
-            val line = s.ticker.text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("   •   ")
-            val strip = renderText(ctx, line, st, short, -1)
+            val line = lettering(s.ticker.text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("   •   "), st)
+            // Размер букв — один на всё, что от него зависит: ширину строки, полосу, скорость и расстояние между копиями.
+            val maxStrip = TextFit.MAX_STRIP * short
+            val ts = TextFit.stripSize(st.size / 100f * short, maxStrip) { Look(ctx, st, it).blockWidth(listOf(line)) }
+            val strip = renderText(Look(ctx, st, ts), listOf(line), -1, maxStrip)
             if (strip != null) {
-                val ts = st.size / 100f * short
                 val pad = (0.22f * ts).roundToInt()
                 val bandH = strip.height + 2 * pad
                 val bandTop = when {
@@ -119,7 +121,12 @@ object OverlayRenderer {
         val items = ArrayList<Item>()
         if (s.logo.enabled) renderLogo(ctx, s.logo, short, h / 2)?.let { items.add(Item(it, s.logo.anchor, s.logo.opacity)) }
         if (s.caption.visible()) {
-            renderText(ctx, s.caption.text, s.caption.style, short, s.caption.anchor.align)?.let {
+            val st = s.caption.style
+            val lines = lettering(s.caption.text, st).split('\n').map { it.trimEnd() }.dropLastWhile { it.isBlank() }
+            // Подпись, набранная для горизонтального кадра, в вертикальный может не поместиться: переносим строки.
+            val maxW = w - 2 * margin
+            val fit = TextFit.block(lines, st.size / 100f * short, maxW, h - 2 * margin) { Look(ctx, st, it) }
+            renderText(Look(ctx, st, fit.size), fit.lines, s.caption.anchor.align, maxW)?.let {
                 items.add(Item(it, s.caption.anchor, s.caption.opacity))
             }
         }
@@ -148,38 +155,48 @@ object OverlayRenderer {
         return OverlayScene(w, h, elements, ticker)
     }
 
-    /**
-     * Текст (можно в несколько строк) с обводкой, тенью и подложкой.
-     * [align]: -1 — по левому краю, 0 — по центру, 1 — по правому.
-     */
-    fun renderText(ctx: Context, raw: String, st: TextStyle, short: Int, align: Int): Bitmap? {
-        val text = if (st.caps) raw.uppercase() else raw
-        val lines = text.split('\n').map { it.trimEnd() }.dropLastWhile { it.isBlank() }
-        if (lines.isEmpty() || lines.all { it.isBlank() }) return null
-        val ts = max(8f, st.size / 100f * short)
-        val font = FontCatalog.find(ctx, st.font)
+    private fun lettering(text: String, st: TextStyle) = if (st.caps) text.uppercase() else text
+
+    /** Как выглядит текст, если буквы — [ts] точек: кисть, высота строки и поля вокруг букв. */
+    private class Look(ctx: Context, val st: TextStyle, val ts: Float) : TextMeasure {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             textSize = ts
             color = st.color
             letterSpacing = st.spacing
+            FontCatalog.apply(ctx, this, FontCatalog.find(ctx, st.font), st.weight, st.italic)
         }
-        FontCatalog.apply(ctx, fill, font, st.weight, st.italic)
-        val fm = fill.fontMetrics
-        val lineH = (fm.descent - fm.ascent) * 1.05f
-        val widths = lines.map { fill.measureText(it) }
-        val maxW = widths.maxOrNull() ?: 0f
-        if (maxW <= 0f) return null
-
-        val outlinePx = if (st.outline) st.outlineWidth / 100f * ts else 0f
+        val outline = if (st.outline) st.outlineWidth / 100f * ts else 0f
         val shadowR = if (st.shadow) 0.09f * ts else 0f
         val shadowD = if (st.shadow) 0.05f * ts else 0f
-        val platePad = if (st.plate) 0.3f * ts else 0f
-        // Наклонные буквы (курсив) выступают вправо примерно на наклон × размер.
-        val lean = abs(fill.textSkewX) * ts + if (st.italic) 0.12f * ts else 0f
-        val padX = ceil(outlinePx + shadowR + shadowD + platePad + lean + 2f)
-        val padY = ceil(outlinePx + shadowR + shadowD + platePad + 2f)
-        val bw = ceil(maxW + 2 * padX).toInt().coerceAtMost(8192)
-        val bh = ceil(lines.size * lineH + 2 * padY).toInt().coerceAtMost(8192)
+        val ascent: Float
+        override val lineH: Float
+        override val padX: Float
+        override val padY: Float
+
+        init {
+            val fm = fill.fontMetrics
+            ascent = fm.ascent
+            lineH = (fm.descent - fm.ascent) * 1.05f
+            val platePad = if (st.plate) 0.3f * ts else 0f
+            // Наклонные буквы (курсив) выступают вправо примерно на наклон × размер.
+            val lean = abs(fill.textSkewX) * ts + if (st.italic) 0.12f * ts else 0f
+            padX = ceil(outline + shadowR + shadowD + platePad + lean + 2f)
+            padY = ceil(outline + shadowR + shadowD + platePad + 2f)
+        }
+
+        override fun width(s: String) = fill.measureText(s)
+        fun blockWidth(lines: List<String>) = ceil(lines.maxOf { width(it) } + 2 * padX).toInt()
+    }
+
+    /**
+     * Текст (можно в несколько строк) с обводкой, тенью и подложкой, не шире [maxW] точек.
+     * [align]: -1 — по левому краю, 0 — по центру, 1 — по правому.
+     */
+    private fun renderText(look: Look, lines: List<String>, align: Int, maxW: Int): Bitmap? {
+        if (lines.all { it.isBlank() }) return null
+        val st = look.st
+        val bw = look.blockWidth(lines).coerceAtMost(maxW)
+        val bh = ceil(lines.size * look.lineH + 2 * look.padY).toInt().coerceAtMost(8192)
         if (bw <= 0 || bh <= 0) return null
 
         return try {
@@ -187,26 +204,27 @@ object OverlayRenderer {
             val c = Canvas(bmp)
             if (st.plate) {
                 val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = st.plateColor }
-                val r = 0.25f * ts
+                val r = 0.25f * look.ts
                 c.drawRoundRect(RectF(0f, 0f, bw.toFloat(), bh.toFloat()), r, r, p)
             }
-            val stroke = if (outlinePx > 0f) Paint(fill).apply {
+            val fill = look.fill
+            val stroke = if (look.outline > 0f) Paint(fill).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 2 * outlinePx
+                strokeWidth = 2 * look.outline
                 strokeJoin = Paint.Join.ROUND
                 strokeMiter = 2f
                 color = st.outlineColor
-                if (st.shadow) setShadowLayer(shadowR, shadowD, shadowD, 0xB0000000.toInt())
+                if (st.shadow) setShadowLayer(look.shadowR, look.shadowD, look.shadowD, 0xB0000000.toInt())
             } else null
-            if (stroke == null && st.shadow) fill.setShadowLayer(shadowR, shadowD, shadowD, 0xB0000000.toInt())
+            if (stroke == null && st.shadow) fill.setShadowLayer(look.shadowR, look.shadowD, look.shadowD, 0xB0000000.toInt())
             for ((i, line) in lines.withIndex()) {
                 if (line.isBlank()) continue
                 val x = when (align) {
-                    -1 -> padX
-                    0 -> (bw - widths[i]) / 2f
-                    else -> bw - padX - widths[i]
+                    -1 -> look.padX
+                    0 -> (bw - look.width(line)) / 2f
+                    else -> bw - look.padX - look.width(line)
                 }
-                val baseline = padY + i * lineH - fm.ascent
+                val baseline = look.padY + i * look.lineH - look.ascent
                 if (stroke != null) c.drawText(line, x, baseline, stroke)
                 c.drawText(line, x, baseline, fill)
             }
@@ -298,10 +316,11 @@ class YuvOverlay(val scene: OverlayScene, private val rotation: Int, private val
     }
 
     private fun toYuva(b: Bitmap, alpha: Float): YuvaImage {
-        val px = IntArray(b.width * b.height)
-        b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
-        val (rp, rw, rh) = OverlayMath.rotateArgb(px, b.width, b.height, rotation)
-        return YuvaImage.fromArgb(rp, rw, rh, alpha)
+        val part = IntArray(min(b.width, YuvaImage.PART) * b.height)
+        return YuvaImage.fromColumns(b.width, b.height, rotation, alpha) { x, n ->
+            b.getPixels(part, 0, n, x, 0, n, b.height)
+            part
+        }
     }
 
     fun apply(t: YuvTarget, timeSec: Double) {
