@@ -12,9 +12,10 @@
 // В обоих случаях звук (PCM) приходит с временем первого отсчёта по тем же часам телефона и
 // ставится на общую шкалу времени: пропуски заполняются тишиной, перекрытия обрезаются.
 // FFmpeg пишет во временный .mkv (такой файл не портится при сбое), после остановки он быстро
-// перепаковывается в .mp4 без повторного сжатия.
+// перепаковывается в .mp4 без повторного сжатия. Если программа или компьютер выключились посреди
+// записи, то же самое делает следующий запуск (recoverFile).
 
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn, execFile, execFileSync } = require('node:child_process');
 const net = require('node:net');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -27,8 +28,21 @@ const AUDIO_TOLERANCE_S = 0.03;   // меньше 30 мс расхождения
 const MAX_SILENCE_S = 120;        // защита от гигантских вставок тишины
 const START_AUDIO_WAIT_MS = 1500; // столько ждём первый звук, прежде чем писать без звука
 const MAX_EARLY_AUDIO = 250;      // звук, пришедший раньше первого кадра (~10 с), держим до его прихода
+const AUDIO_LAG_S = 5;            // телефон шлёт звук раньше видео: отстал на столько — значит, его нет
+const AUDIO_KEEP_S = 4;           // тишиной заполняем не до самого видео: опоздавший звук ещё встанет на место
+const JUMP_MS = 1000;             // между соседними кадрами больше секунды — часть видео потеряна
+const LOST_WARN_EVERY_MS = 30000;
+const FFMPEG_STUCK_MS = 60000;    // FFmpeg дописывает файл, но столько времени ничего не движется — завис
+const REMUX_STUCK_MS = 3 * 60000; // то же при сборке MP4…
+const FASTSTART_STUCK_MS = 10 * 60000; // …и когда в конце переписывается весь файл (об этом FFmpeg не сообщает)
+/** Оглавление в начало файла переносим только у небольших записей: на большой это долго, а пользы на компьютере нет. */
+const FASTSTART_MAX_BYTES = 1e9;
+const DISK_RESERVE_BYTES = 50e6;  // запас при сборке MP4
 const VIDEO_KEY = 1;
+const VIDEO_CONFIG = 2;
 const VIDEO_HEVC = 4;
+
+const codecOf = (frameFlags) => ((frameFlags & VIDEO_HEVC) ? 'hevc' : 'h264');
 
 /** Кодировщики видео (способ 'jpeg') в порядке предпочтения и их параметры. */
 const VIDEO_ENCODERS = {
@@ -37,19 +51,37 @@ const VIDEO_ENCODERS = {
   mpeg4: ['-c:v', 'mpeg4', '-q:v', '3', '-pix_fmt', 'yuv420p'],
 };
 
-function tryFfmpeg(file) {
-  const opts = { timeout: 10000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
-  const version = execFileSync(file, ['-hide_banner', '-version'], opts);
+const FF_OPTS = { timeout: 10000, windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 };
+const FF_ENCODERS = ['-hide_banner', '-encoders'];
+const FF_HELP = ['-hide_banner', '-h', 'long'];
+
+function describeFfmpeg(file, version, encoders, help) {
   const m = /ffmpeg version (\S+)/.exec(version);
-  let encoders = '';
-  try { encoders = execFileSync(file, ['-hide_banner', '-encoders'], opts); } catch { /* старые сборки */ }
   const has = (name) => new RegExp(`\\s${name}\\s`).test(encoders);
   const videoEncoder = ['libx264', 'h264_mf'].find(has) || 'mpeg4';
-  return { ok: true, path: file, version: m ? m[1] : '?', videoEncoder, audioEncoder: has('aac') ? 'aac' : null };
+  return {
+    ok: true, path: file, version: m ? m[1] : '?', videoEncoder, audioEncoder: has('aac') ? 'aac' : null,
+    rotation: /^\s*-display_rotation\b/m.test(help), // пометка поворота: в FFmpeg до версии 6 такого параметра нет
+  };
 }
 
-/** Ищет FFmpeg: путь из настроек, PATH, типичные места установки (winget, choco, scoop, C:\ffmpeg). */
-function findFfmpeg(configured) {
+function tryFfmpeg(file) {
+  const ask = (args) => execFileSync(file, args, { ...FF_OPTS, stdio: ['ignore', 'pipe', 'ignore'] });
+  const orEmpty = (args) => { try { return ask(args); } catch { return ''; } }; // старые сборки
+  return describeFfmpeg(file, ask(['-hide_banner', '-version']), orEmpty(FF_ENCODERS), orEmpty(FF_HELP));
+}
+
+async function tryFfmpegAsync(file) {
+  const ask = (args) => new Promise((resolve, reject) => {
+    execFile(file, args, FF_OPTS, (err, out) => (err ? reject(err) : resolve(out)));
+  });
+  const version = await ask(['-hide_banner', '-version']);
+  const [encoders, help] = await Promise.all([FF_ENCODERS, FF_HELP].map((args) => ask(args).catch(() => '')));
+  return describeFfmpeg(file, version, encoders, help);
+}
+
+/** Где искать FFmpeg: путь из настроек, PATH, типичные места установки (winget, choco, scoop, C:\ffmpeg). */
+function ffmpegCandidates(configured) {
   const candidates = [];
   if (configured) candidates.push(configured);
   candidates.push('ffmpeg');
@@ -69,13 +101,27 @@ function findFfmpeg(configured) {
     path.join(process.env.ProgramData || 'C:\\ProgramData', 'chocolatey', 'bin', 'ffmpeg.exe'),
     path.join(os.homedir(), 'scoop', 'shims', 'ffmpeg.exe'),
   );
-  for (const c of candidates) {
+  return candidates;
+}
+
+const noFfmpeg = (configured) => ({
+  ok: false, path: '', version: '', videoEncoder: '', audioEncoder: null, rotation: false,
+  error: configured ? `FFmpeg не запускается по пути «${configured}».` : 'FFmpeg не найден.',
+});
+
+function findFfmpeg(configured) {
+  for (const c of ffmpegCandidates(configured)) {
     try { return tryFfmpeg(c); } catch { /* следующий вариант */ }
   }
-  return {
-    ok: false, path: '', version: '', videoEncoder: '', audioEncoder: null,
-    error: configured ? `FFmpeg не запускается по пути «${configured}».` : 'FFmpeg не найден.',
-  };
+  return noFfmpeg(configured);
+}
+
+/** То же, не останавливая программу, пока FFmpeg отвечает (первый запуск бывает долгим — его проверяет антивирус). */
+async function findFfmpegAsync(configured) {
+  for (const c of ffmpegCandidates(configured)) {
+    try { return await tryFfmpegAsync(c); } catch { /* следующий вариант */ }
+  }
+  return noFfmpeg(configured);
 }
 
 function rotationFilter(deg) {
@@ -92,36 +138,248 @@ function stamp(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 }
 
-function run(file, args, timeoutMs) {
+/** «45 с», «2 мин 5 с». */
+function inWords(ms) {
+  const s = Math.max(1, Math.round(ms / 1000));
+  return s < 60 ? `${s} с` : `${Math.floor(s / 60)} мин${s % 60 ? ` ${s % 60} с` : ''}`;
+}
+
+/** Последние строки сообщений FFmpeg — в них обычно причина ошибки. */
+const lastLines = (text) => text.trim().split('\n').slice(-2).join(' ').trim();
+
+/**
+ * Запускает FFmpeg с параметром -progress и ждёт конца. Общего срока нет (большой файл на медленном диске
+ * пишется долго): завершаем, только если stuckMs ничего не меняется.
+ * @return {code, stderr, bytes, seconds} bytes и seconds — сколько готово
+ */
+function run(file, args, { stuckMs = REMUX_STUCK_MS, onProgress } = {}) {
   return new Promise((resolve) => {
-    let stderr = '';
-    const p = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    p.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-    const t = setTimeout(() => p.kill(), timeoutMs);
-    p.on('error', (e) => { clearTimeout(t); resolve({ code: -1, stderr: e.message }); });
-    p.on('exit', (code) => { clearTimeout(t); resolve({ code, stderr }); });
+    const res = { code: -1, stderr: '', bytes: 0, seconds: 0 };
+    let p;
+    try {
+      p = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) { // испорченный или запрещённый файл программы: Node сообщает об этом исключением
+      res.stderr = e.message;
+      resolve(res);
+      return;
+    }
+    let timer = null;
+    const moving = () => { clearTimeout(timer); timer = setTimeout(() => { try { p.kill(); } catch { /* уже завершился */ } }, stuckMs); };
+    moving();
+    let tail = '';
+    p.stdout.on('data', (d) => {
+      const lines = (tail + d).split('\n');
+      tail = lines.pop();
+      let changed = false;
+      for (const line of lines) {
+        const m = /^(total_size|out_time_us)=(\d+)/.exec(line);
+        if (!m) continue;
+        const [key, v] = m[1] === 'total_size' ? ['bytes', Number(m[2])] : ['seconds', Number(m[2]) / 1e6];
+        if (v > res[key]) { res[key] = v; changed = true; }
+      }
+      if (!changed) return;
+      moving();
+      if (onProgress) onProgress(res);
+    });
+    p.stderr.on('data', (d) => { res.stderr = (res.stderr + d).slice(-4000); });
+    p.on('error', (e) => { clearTimeout(timer); res.stderr += e.message; resolve(res); });
+    p.on('close', (code) => { clearTimeout(timer); res.code = code; resolve(res); });
   });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fileSize(file) {
+  try { return (await fs.promises.stat(file)).size; } catch { return 0; }
+}
+
+/** Действие с файлом, который ненадолго могли занять антивирус или синхронизация с облаком. @return получилось ли. */
+async function patiently(action) {
+  for (let i = 0; i < 20; i++) {
+    try { await action(); return true; } catch (e) { if (e.code === 'ENOENT') return false; }
+    await sleep(250);
+  }
+  return false;
+}
+
+/** Файл открыт другой программой (в него ещё пишут): Windows не даёт его переименовать, даже в то же имя. */
+async function inUse(file) {
+  try { await fs.promises.rename(file, file); return false; } catch { return true; }
+}
+
+/** Поворот для FFmpeg: он считает против часовой стрелки, телефон — по часовой. */
+const counterClockwise = (deg) => (360 - (((deg % 360) + 360) % 360)) % 360;
+
+/**
+ * Камера Android отдаёт яркость в полном диапазоне и цвета BT.601, но в видео телефон этого не помечает.
+ * Проигрыватели считают диапазон «телевизионным»: тёмное становится чёрным, светлое — белым. Ставим пометку.
+ */
+const COLOURS = 'video_full_range_flag=1:colour_primaries=5:transfer_characteristics=6:matrix_coefficients=5';
+
+/**
+ * Аргументы перепаковки .mkv -> .mp4 (без повторного сжатия).
+ * variant: 'clean' — параметры кодека только в заголовке, 'keep' — оставить их и в потоке,
+ * 'plain' — ничего не трогать (запасной вариант), 'bare' — и без всяких пометок (если не вышло и так).
+ * job: { mkv, mp4, mode, codec, rotation, rotated, keepParams } — см. PcRecorder.job().
+ */
+function remuxArgs(ff, job, variant, out, faststart) {
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', '-y'];
+  const video = job.mode === 'video' && variant !== 'bare';
+  // Поворот — пометкой в файле, как у видео с самого телефона. Обычно она уже есть в .mkv.
+  const ccw = video && !job.rotated ? counterClockwise(job.rotation || 0) : 0;
+  if (ccw && ff.rotation) args.push('-display_rotation:v:0', String(ccw));
+  args.push('-i', job.mkv, '-map', '0', '-c', 'copy');
+  if (ccw && !ff.rotation) args.push('-metadata:s:v:0', `rotate=${360 - ccw}`); // так понимают старые FFmpeg
+  if (video) {
+    const hevc = job.codec === 'hevc';
+    const colours = `${hevc ? 'hevc' : 'h264'}_metadata=${COLOURS}`;
+    if (variant === 'clean') {
+      // Параметры кодека не менялись — они хранятся в заголовке файла, а разделители кадров
+      // и повторы параметров внутри потока не нужны: так файл открывают самые строгие проигрыватели.
+      args.push('-bsf:v', `filter_units=remove_types=${hevc ? '32|33|34|35' : '7|8|9'},${colours}`);
+      if (hevc) args.push('-tag:v', 'hvc1');
+    } else if (variant === 'keep') {
+      args.push('-bsf:v', `filter_units=remove_types=${hevc ? '35' : '9'},${colours}`);
+      if (hevc) args.push('-tag:v', 'hev1');
+    } else if (hevc) {
+      args.push('-tag:v', 'hev1');
+    }
+  }
+  if (faststart && variant !== 'bare') args.push('-movflags', '+faststart');
+  args.push('-f', 'mp4', out);
+  return args;
+}
+
+/**
+ * Собирает из записанного .mkv готовый .mp4. Пишем под именем «….mp4.part» и переименовываем в самом конце:
+ * недописанный файл никогда не выглядит готовым. Не вышло или не хватает места — остаётся .mkv.
+ * @return {file, seconds, note} note — что сказать человеку, если вместо MP4 получился MKV
+ */
+async function finishFile(ff, job, { log = () => {}, onProgress, freeBytes } = {}) {
+  const part = `${job.mp4}.part`;
+  const size = await fileSize(job.mkv);
+  const free = freeBytes ? await freeBytes(path.dirname(job.mkv)) : null;
+  let noRoom = free !== null && free < size + DISK_RESERVE_BYTES;
+  const faststart = size < FASTSTART_MAX_BYTES;
+  const variants = job.mode === 'video' ? [job.keepParams ? 'keep' : 'clean', 'plain', 'bare'] : ['plain', 'bare'];
+  for (const variant of noRoom ? [] : variants) {
+    const res = await run(ff.path, remuxArgs(ff, job, variant, part, faststart), {
+      stuckMs: faststart ? FASTSTART_STUCK_MS : REMUX_STUCK_MS,
+      onProgress: (r) => { if (onProgress && size) onProgress(Math.min(1, r.bytes / size)); },
+    });
+    if (res.code === 0 && await fileSize(part)) {
+      if (!await patiently(() => fs.promises.rename(part, job.mp4))) break;
+      await patiently(() => fs.promises.unlink(job.mkv)); // не удалился — это сделает следующий запуск
+      return { file: job.mp4, seconds: res.seconds, note: '' };
+    }
+    log(`remux (${variant}) failed, code ${res.code}:`, res.stderr.trim());
+    noRoom = /no space left/i.test(res.stderr);
+    if (noRoom) break;
+  }
+  await patiently(() => fs.promises.unlink(part));
+  const mkv = job.mp4.replace(/\.mp4$/, '.mkv');
+  const renamed = await patiently(() => fs.promises.rename(job.mkv, mkv));
+  return {
+    file: renamed ? mkv : job.mkv,
+    seconds: 0,
+    note: noRoom
+      ? 'На диске не хватает места, чтобы собрать MP4, — видео сохранено в формате MKV.'
+      : 'Не удалось собрать MP4 — видео сохранено в формате MKV.',
+  };
+}
+
+/** Сведения о файле, которые FFmpeg печатает при открытии; seconds: 0 — файл не открылся или пуст. */
+async function describeFile(ff, file) {
+  const { stderr } = await run(ff.path, ['-hide_banner', '-i', file]);
+  const d = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
+  const v = /Stream #\d+:\d+[^\n]*?: Video: (\w+)/.exec(stderr);
+  return {
+    codec: v ? v[1] : '',
+    seconds: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0,
+    encodedHere: /Lavc\S* (libx264|h264_mf|mpeg4)/.test(stderr), // сжато на этом компьютере из картинок
+  };
+}
+
+/**
+ * Запись, прерванная выключением программы или компьютера: собираем MP4 из того, что успело записаться.
+ * @param job то же, что PcRecorder.job(); если сведений о записи не сохранилось — только { mkv }
+ * @return {file, seconds, note} или null — восстанавливать нечего (файл занят, пуст или уже собран)
+ */
+async function recoverFile(ff, job, opts = {}) {
+  const log = opts.log || (() => {});
+  if (namesInUse.has(job.mkv.replace(/\.recording\.mkv$/, ''))) return null; // это уже новая запись, она идёт
+  const size = await fileSize(job.mkv);
+  if (!size) { await fs.promises.rm(job.mkv, { force: true }).catch(() => {}); return null; }
+  if (await inUse(job.mkv)) { log('recovery: still in use', job.mkv); return null; }
+  let mp4 = job.mkv.replace(/\.recording\.mkv$/, '.mp4');
+  if (await fileSize(mp4)) {
+    // MP4 с этим именем уже есть. Целый и такой же по размеру — собран, просто не удалился .mkv;
+    // не открывается — его не успели дописать, заменим; что-то другое — не трогаем, назовём свой иначе.
+    const have = await describeFile(ff, mp4);
+    if (have.seconds > 0 && await fileSize(mp4) > size * 0.9) {
+      await patiently(() => fs.promises.unlink(job.mkv));
+      return null;
+    }
+    if (have.seconds > 0) mp4 = `${freeName(path.dirname(mp4), path.basename(mp4, '.mp4'))}.mp4`;
+  }
+  let what = { ...job, mp4 };
+  if (!job.mode) {
+    const have = await describeFile(ff, job.mkv);
+    what = { ...what, mode: have.encodedHere ? 'jpeg' : 'video', codec: have.codec, rotated: true, keepParams: true };
+  }
+  const res = await finishFile(ff, what, opts);
+  if (res.file === mp4 && res.seconds < 0.2) { // оборвалась, не успев начаться
+    await fs.promises.rm(mp4, { force: true }).catch(() => {});
+    return null;
+  }
+  return res;
+}
+
+const RECORDING_FILE = /^VSD_.*\.recording\.mkv$/;
+
+/** Незаконченные записи в папке. */
+async function unfinishedFiles(dir) {
+  try {
+    return (await fs.promises.readdir(dir)).filter((f) => RECORDING_FILE.test(f)).map((f) => path.join(dir, f));
+  } catch {
+    return [];
+  }
+}
+
+const namesInUse = new Set(); // записи, которые ещё идут: их файла на диске пока может не быть
+
+/** Путь без расширения, с которым ни одного файла записи ещё нет. */
+function freeName(dir, base) {
+  for (let n = 0; ; n++) {
+    const file = path.join(dir, n ? `${base}_${n}` : base);
+    if (namesInUse.has(file)) continue;
+    if (!['.mp4', '.mkv', '.recording.mkv', '.mp4.part'].some((ext) => fs.existsSync(file + ext))) return file;
+  }
 }
 
 /**
  * Одна запись. События: 'stats' ({seconds, fps, frames, ...}), 'warning' (text),
- * 'failed' (text) — FFmpeg неожиданно завершился.
+ * 'file' (job) — начат файл (или изменились сведения о нём, нужные для восстановления после сбоя),
+ * 'progress' (0..1) — сборка MP4 после остановки, 'failed' (text) — FFmpeg неожиданно завершился.
  */
 class PcRecorder extends EventEmitter {
-  /** @param mode 'video' — готовое сжатое видео с телефона, 'jpeg' — кадры JPEG (старые версии). */
-  constructor({ ff, dir, withAudio, log, mode }) {
+  /**
+   * @param mode 'video' — готовое сжатое видео с телефона, 'jpeg' — кадры JPEG (старые версии).
+   * @param freeBytes функция (папка) -> сколько на диске свободно (null — неизвестно)
+   */
+  constructor({ ff, dir, withAudio, log, mode, freeBytes }) {
     super();
     this.ff = ff;
     this.dir = dir;
     this.mode = mode === 'video' ? 'video' : 'jpeg';
     this.withAudio = !!withAudio && !!ff.audioEncoder;
     this.log = log || (() => {});
-    const base = `VSD_${stamp(new Date())}`;
-    let n = 0;
-    let name = base;
-    while (fs.existsSync(path.join(dir, name + '.mp4')) || fs.existsSync(path.join(dir, name + '.recording.mkv'))) name = `${base}_${++n}`;
-    this.tmpPath = path.join(dir, name + '.recording.mkv');
-    this.finalPath = path.join(dir, name + '.mp4');
+    this.freeBytes = freeBytes;
+    this.name = freeName(dir, `VSD_${stamp(new Date())}`);
+    namesInUse.add(this.name);
+    this.tmpPath = `${this.name}.recording.mkv`;
+    this.finalPath = `${this.name}.mp4`;
+    this.fileBytes = 0;
 
     this.state = 'waiting'; // waiting -> spawning -> running -> stopping -> done
     this.t0 = null;          // время съёмки первого кадра, мс (часы телефона)
@@ -130,6 +388,12 @@ class PcRecorder extends EventEmitter {
     this.frames = 0;
     this.dropped = 0;
     this.recentCaptures = []; // время съёмки кадров за последние ~2 с — для подсчёта частоты
+    this.lastFrameAt = 0;    // когда (по часам компьютера) записан последний кадр
+    // Пропуски видео, мс: сеть не успевала (телефон выбрасывал старое) и не было связи.
+    this.lostMs = 0;
+    this.gapMs = 0;
+    this.afterBreak = false; // связь только что восстановилась: пропуск, если он будет, — из-за обрыва
+    this.lostWarnedAt = 0;
     // Способ 'jpeg'.
     this.lastSlot = -1;
     this.lastJpeg = null;
@@ -140,15 +404,20 @@ class PcRecorder extends EventEmitter {
     this.height = 0;
     this.t0Us = 0;
     this.lastMs = -1;        // время последнего записанного кадра от начала, мс
+    this.lastRxUs = -1;      // время последнего полученного кадра, мкс: с этого места телефон продолжит после обрыва
+    this.haveUntilUs = -1;   // после обрыва телефон может прислать и то, что уже есть, — до этого времени пропускаем
     this.paramSet = new Map(); // параметры кодека (VPS/SPS/PPS) по типу NAL-блока
     this.paramsCodec = '';
     this.paramsChanged = false;
     this.needKey = true;     // начинать (и продолжать после обрыва связи) можно только с ключевого кадра
     this.ts = null;
-    this.codecWarned = false;
     // Звук.
     this.audioRate = 0;
     this.samplesWritten = 0;
+    this.heardUntil = 0;     // до какого места записи есть настоящий звук, с (дальше — тишина, которой мы его заменили)
+    this.silentVideoMs = 0;  // сколько видео пришло после последнего куска звука
+    this.audioLost = false;  // звук перестал приходить
+    this.muteMs = 0;         // сколько всего записано без звука
     this.earlyAudio = [];
     this.pendingVideo = [];
     this.pendingAudio = [];
@@ -157,7 +426,18 @@ class PcRecorder extends EventEmitter {
     this.audioSock = null;
     this.stderr = '';
     this.startTimer = null;
-    this.statsTimer = setInterval(() => this.emit('stats', this.stats()), 1000);
+    this.statsTimer = setInterval(async () => {
+      this.fileBytes = await fileSize(this.tmpPath);
+      this.emit('stats', this.stats());
+    }, 1000);
+  }
+
+  /** Всё, что нужно, чтобы собрать MP4, в том числе после аварийного завершения программы. */
+  job() {
+    return {
+      mkv: this.tmpPath, mp4: this.finalPath, mode: this.mode, codec: this.codec,
+      rotation: this.rotation, rotated: this.ff.rotation, keepParams: this.paramsChanged,
+    };
   }
 
   _seconds() {
@@ -173,18 +453,21 @@ class PcRecorder extends EventEmitter {
       frames: this.frames,
       duplicated: this.duplicated,
       dropped: this.dropped,
-      audio: this.withAudio && this.audioRate > 0,
-      backlogMb: this.proc && this.proc.stdin ? Math.round(this.proc.stdin.writableLength / 1e6) : 0,
+      audio: this.withAudio && this.audioRate > 0 && !this.audioLost,
+      backlogMb: Math.round(this._backlog() / 1e6),
       mode: this.mode,
       codec: this.codec,
       width: this.width,
       height: this.height,
-      megabytes: Math.round(this._fileBytes() / 1e6),
+      megabytes: Math.round(this.fileBytes / 1e6),
+      lostSeconds: Math.round((this.lostMs + this.gapMs) / 1000),
     };
   }
 
-  _fileBytes() {
-    try { return fs.statSync(this.tmpPath).size; } catch { return 0; }
+  /** Сколько байт FFmpeg ещё не забрал. */
+  _backlog() {
+    const queue = (s) => (s ? s.writableLength : 0);
+    return queue(this.proc && this.proc.stdin) + queue(this.audioSock);
   }
 
   /** Полный набор параметров кодека, по порядку (VPS, SPS, PPS), или null. */
@@ -216,7 +499,19 @@ class PcRecorder extends EventEmitter {
     }
   }
 
+  /** Между соседними кадрами большой пропуск: запоминаем, сколько видео потеряно, и предупреждаем. */
+  _noteJump(ms) {
+    this.recentCaptures = []; // частоту кадров считаем заново
+    if (this.afterBreak) { this.gapMs += ms; return; }
+    this.lostMs += ms;
+    const now = Date.now();
+    if (now - this.lostWarnedAt < LOST_WARN_EVERY_MS) return;
+    this.lostWarnedAt = now;
+    this.emit('warning', `Wi‑Fi не успевает передавать видео: пропущено ${inWords(this.lostMs)}. Поднесите телефон ближе к роутеру или выберите 720p.`);
+  }
+
   _noteCapture(ms) {
+    this.lastFrameAt = Date.now();
     this.recentCaptures.push(ms);
     while (this.recentCaptures.length > 2 && ms - this.recentCaptures[0] > 2000) this.recentCaptures.shift();
   }
@@ -228,6 +523,9 @@ class PcRecorder extends EventEmitter {
     this._checkRotation(rotation);
     const slot = Math.round((captureMs - this.t0) * FPS / 1000);
     if (slot <= this.lastSlot) { this.dropped++; return; }
+    const step = (slot - this.lastSlot) * 1000 / FPS;
+    if (this.lastJpeg && step > JUMP_MS) this._noteJump(step);
+    this.afterBreak = false;
     if (this.lastJpeg) {
       for (let s = this.lastSlot + 1; s < slot; s++) { this._videoOut(this.lastJpeg); this.duplicated++; }
     }
@@ -236,20 +534,22 @@ class PcRecorder extends EventEmitter {
     this._noteCapture(captureMs);
     this.lastSlot = slot;
     this.lastJpeg = jpeg;
+    this._fillSilence(step);
+  }
+
+  /** Этот кадр в текущий файл не вклеить: другое сжатие, размер или поворот (приложение на телефоне перезапустили). */
+  startsNewFile({ rotation, frameFlags, width, height }) {
+    if (this.mode !== 'video' || !this.codec) return false;
+    if (codecOf(frameFlags) !== this.codec) return true;
+    if (!(frameFlags & (VIDEO_KEY | VIDEO_CONFIG)) || !width || !height) return false;
+    return width !== this.width || height !== this.height || rotation !== this.rotation;
   }
 
   /** Способ 'video': сжатый кадр или параметры кодека (Annex-B) со временем съёмки. */
   addVideo({ rotation, ptsUs, frameFlags, width, height, data }) {
     if (this.mode !== 'video' || !this._live()) return;
-    const codec = (frameFlags & VIDEO_HEVC) ? 'hevc' : 'h264';
-    if (this.codec && codec !== this.codec) {
-      // Телефон сменил сжатие посреди записи — такие части в один файл не склеить.
-      if (!this.codecWarned) {
-        this.codecWarned = true;
-        this.emit('warning', 'Телефон сменил способ сжатия посреди записи — дальнейшее видео в этот файл не попадёт. Остановите запись и начните заново.');
-      }
-      return;
-    }
+    const codec = codecOf(frameFlags);
+    if (this.codec && codec !== this.codec) return; // для него нужен новый файл (startsNewFile)
     const nal = NAL[codec];
     if (this.paramsCodec !== codec) { this.paramSet.clear(); this.paramsCodec = codec; }
     const frame = [];
@@ -259,14 +559,17 @@ class PcRecorder extends EventEmitter {
       if (nal.isParam(t)) {
         const old = this.paramSet.get(t);
         // Параметры поменялись уже во время записи — их придётся оставить внутри потока.
-        if (old && !old.equals(n) && this.t0 !== null) this.paramsChanged = true;
+        if (old && !old.equals(n) && this.t0 !== null && !this.paramsChanged) {
+          this.paramsChanged = true;
+          if (this.proc) this.emit('file', this.job());
+        }
         this.paramSet.set(t, Buffer.from(n));
       } else if (!nal.isAud(t)) {
         if (nal.isKey(t)) key = true;
         frame.push(n);
       }
     }
-    if (!frame.length) return;
+    if (!frame.length || ptsUs <= this.haveUntilUs) return;
     const params = this._params(codec);
     if (this.needKey) {
       // Кадры до первого ключевого (или после обрыва связи) не раскодировать — пропускаем.
@@ -281,9 +584,12 @@ class PcRecorder extends EventEmitter {
       this.ts = new TsMuxer(codec);
       this._begin(ptsUs / 1000, rotation);
     }
-    this._checkRotation(rotation);
+    this.lastRxUs = ptsUs;
     let ms = (ptsUs - this.t0Us) / 1000;
     if (ms <= this.lastMs) ms = this.lastMs + 1; // время кадров только растёт
+    const step = this.lastMs < 0 ? 0 : ms - this.lastMs;
+    if (step > JUMP_MS) this._noteJump(step);
+    this.afterBreak = false;
     this.lastMs = ms;
     // Параметры кодека — перед каждым ключевым кадром: так файл раскодируется с любого места.
     const au = key && params ? [...params, ...frame] : frame;
@@ -291,11 +597,23 @@ class PcRecorder extends EventEmitter {
     this._videoOut(packet);
     this.frames++;
     this._noteCapture(ms);
+    this._fillSilence(step);
   }
 
   /** Связь с телефоном прервалась: продолжать видео можно только с ключевого кадра. */
   markGap() {
     if (this.mode === 'video') this.needKey = true;
+    this.afterBreak = true;
+  }
+
+  /**
+   * Связь прервалась, но телефон продолжал снимать и дошлёт пропущенное.
+   * @return время последнего кадра, который уже есть, мкс (-1 — ни одного)
+   */
+  resumePoint() {
+    this.haveUntilUs = this.lastRxUs;
+    this.afterBreak = true;
+    return this.lastRxUs;
   }
 
   addAudio(a) {
@@ -312,24 +630,51 @@ class PcRecorder extends EventEmitter {
       if (this.state === 'waiting') { clearTimeout(this.startTimer); this._startSpawn(); }
     }
     if (rate !== this.audioRate || pcm.length < 2) return;
-    let pos = Math.round((captureUs - this.t0 * 1000) * rate / 1e6);
+    const pos = Math.round((captureUs - this.t0 * 1000) * rate / 1e6);
     let data = pcm.subarray(0, pcm.length & ~1);
     const n = data.length >> 1;
     const tol = Math.round(rate * AUDIO_TOLERANCE_S);
     if (pos + n <= this.samplesWritten) return; // целиком уже в прошлом
+    this.silentVideoMs = 0;
+    if (this.audioLost) { // звук вернулся
+      this.audioLost = false;
+      this.muteMs += (Math.max(pos, this.samplesWritten) / rate - this.heardUntil) * 1000;
+    }
+    this.heardUntil = (pos + n) / rate;
     if (pos < this.samplesWritten - tol) {
       data = data.subarray((this.samplesWritten - pos) * 2); // перекрытие — обрезаем начало
     } else if (pos > this.samplesWritten + tol) {
-      let gap = Math.min(pos - this.samplesWritten, rate * MAX_SILENCE_S);
-      while (gap > 0) { // пропуск — тишина кусками по секунде
-        const part = Math.min(gap, rate);
-        this._audioOut(Buffer.alloc(part * 2));
-        this.samplesWritten += part;
-        gap -= part;
-      }
+      this._silence(pos - this.samplesWritten);
     }
     this._audioOut(data);
     this.samplesWritten += data.length >> 1;
+  }
+
+  /** Тишина на n отсчётов, кусками по секунде. */
+  _silence(n) {
+    let left = Math.min(Math.round(n), this.audioRate * MAX_SILENCE_S);
+    while (left > 0) {
+      const part = Math.min(left, this.audioRate);
+      this._audioOut(Buffer.alloc(part * 2));
+      this.samplesWritten += part;
+      left -= part;
+    }
+  }
+
+  /**
+   * Звук кончился (микрофон на телефоне занят или отключился), а видео идёт. FFmpeg ждал бы звук и перестал
+   * записывать файл — вместо звука даём ему тишину. step — сколько видео прибавил последний кадр, мс.
+   */
+  _fillSilence(step) {
+    if (!this.withAudio || !this.audioRate) return;
+    if (step < JUMP_MS) this.silentVideoMs += step;
+    // Смотрим и на время: после обрыва связи телефон сначала досылает весь звук и только потом видео.
+    if (!this.audioLost && this.silentVideoMs > AUDIO_LAG_S * 1000 && this._seconds() - this.heardUntil > AUDIO_LAG_S) {
+      this.audioLost = true;
+      this.emit('warning', 'Звук с телефона перестал приходить — запись идёт без звука. Возможно, микрофон занят другим приложением на телефоне.');
+    }
+    const lag = this._seconds() - this.samplesWritten / this.audioRate;
+    if (lag > AUDIO_LAG_S) this._silence((lag - AUDIO_KEEP_S) * this.audioRate);
   }
 
   _videoOut(buf) {
@@ -359,7 +704,6 @@ class PcRecorder extends EventEmitter {
       this.pendingAudio = [];
       this.emit('warning', 'Звук с телефона не пришёл — запись на компьютер идёт без звука.');
     }
-    try { fs.mkdirSync(this.dir, { recursive: true }); } catch { /* проверим при записи */ }
 
     let audioPort = 0;
     if (this.withAudio) {
@@ -371,12 +715,21 @@ class PcRecorder extends EventEmitter {
         this.pendingAudio = [];
         if (this.state === 'stopping') sock.end();
       });
-      await new Promise((resolve) => this.audioServer.listen(0, '127.0.0.1', resolve));
+      await new Promise((resolve, reject) => {
+        this.audioServer.once('error', reject);
+        this.audioServer.listen(0, '127.0.0.1', resolve);
+      });
       audioPort = this.audioServer.address().port;
     }
 
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-thread_queue_size', '1024'];
     if (this.mode === 'video') {
+      // Поворот отмечаем сразу в записываемом файле: он пригодится, если до сборки MP4 дело не дойдёт.
+      const ccw = counterClockwise(this.rotation);
+      if (ccw && this.ff.rotation) args.push('-display_rotation:v:0', String(ccw));
+      // Время кадров всегда верное, даже если был долгий пропуск. Обычно FFmpeg считает скачок больше 10 с
+      // ошибкой и «исправляет» его — и дальше видео до конца записи расходилось бы со звуком.
+      args.push('-dts_delta_threshold', '1000000');
       args.push('-probesize', '2M', '-analyzeduration', '1M', '-f', 'mpegts', '-i', 'pipe:0');
     } else {
       args.push('-probesize', '10M', '-analyzeduration', '1M', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', 'pipe:0');
@@ -395,7 +748,8 @@ class PcRecorder extends EventEmitter {
       args.push(...(VIDEO_ENCODERS[this.ff.videoEncoder] || VIDEO_ENCODERS.mpeg4));
     }
     if (this.withAudio) args.push('-c:a', this.ff.audioEncoder, '-b:a', '160k');
-    args.push('-f', 'matroska', this.tmpPath);
+    // На диск видео попадает порциями; обычная — 5 с, а с секундной при внезапном выключении теряется меньше.
+    args.push('-f', 'matroska', '-cluster_time_limit', '1000', this.tmpPath);
 
     this.log('ffmpeg', args.join(' '));
     const p = spawn(this.ff.path, args, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
@@ -409,50 +763,56 @@ class PcRecorder extends EventEmitter {
     this.exited.then((code) => {
       if (this.state === 'running' || this.state === 'spawning') {
         this.state = 'failed';
-        this.emit('failed', `FFmpeg завершился с ошибкой (код ${code}). ${this.stderr.trim().split('\n').slice(-2).join(' ')}`);
+        this.log(`ffmpeg ended by itself, code ${code}:`, this.stderr.trim());
+        this.emit('failed', /no space left/i.test(this.stderr)
+          ? 'На диске закончилось место.'
+          : 'Неожиданно завершился FFmpeg — программа, которая записывает файл.');
       }
     });
     this.state = 'running';
+    this.emit('file', this.job());
     for (const j of this.pendingVideo) p.stdin.write(j);
     this.pendingVideo = [];
   }
 
-  /**
-   * Аргументы перепаковки .mkv -> .mp4 (без повторного сжатия).
-   * variant: 'clean' — параметры кодека только в заголовке, 'keep' — оставить их и в потоке,
-   * 'plain' — ничего не трогать (запасной вариант).
-   */
-  _remuxArgs(variant) {
-    const args = ['-hide_banner', '-loglevel', 'error', '-y'];
-    if (this.mode === 'video') {
-      // Поворот — пометкой в файле, как у видео с самого телефона (FFmpeg: против часовой стрелки).
-      const ccw = (360 - (((this.rotation % 360) + 360) % 360)) % 360;
-      if (ccw) args.push('-display_rotation:v:0', String(ccw));
-    }
-    args.push('-i', this.tmpPath, '-map', '0', '-c', 'copy');
-    if (this.mode === 'video') {
-      const hevc = this.codec === 'hevc';
-      if (variant === 'clean') {
-        // Параметры кодека не менялись — они хранятся в заголовке файла, а разделители кадров
-        // и повторы параметров внутри потока не нужны: так файл открывают самые строгие проигрыватели.
-        args.push('-bsf:v', `filter_units=remove_types=${hevc ? '32|33|34|35' : '7|8|9'}`);
-        if (hevc) args.push('-tag:v', 'hvc1');
-      } else if (variant === 'keep') {
-        args.push('-bsf:v', `filter_units=remove_types=${hevc ? '35' : '9'}`);
-        if (hevc) args.push('-tag:v', 'hev1');
-      } else if (hevc) {
-        args.push('-tag:v', 'hev1');
-      }
-    }
-    args.push('-movflags', '+faststart', this.finalPath);
-    return args;
+  /** Ждёт, пока FFmpeg допишет файл. На медленном диске это может быть долго — прерываем, только если он завис. */
+  async _drained(p) {
+    let seen = '';
+    let movedAt = performance.now();
+    const timer = setInterval(async () => {
+      const now = `${this._backlog()} ${await fileSize(this.tmpPath)}`;
+      if (now !== seen) { seen = now; movedAt = performance.now(); return; }
+      if (performance.now() - movedAt < FFMPEG_STUCK_MS) return;
+      this.log('ffmpeg does not finish, killing it');
+      try { p.kill(); } catch { /* уже завершился */ }
+    }, 1000);
+    const code = await this.exited;
+    clearInterval(timer);
+    return code;
+  }
+
+  /** Чего не хватает в записи — для итогового сообщения. */
+  _losses() {
+    const list = [];
+    if (this.lostMs) list.push(`Wi‑Fi не успевал передавать видео: пропущено ${inWords(this.lostMs)}.`);
+    if (this.gapMs) list.push(`Из-за обрыва связи пропущено ${inWords(this.gapMs)}.`);
+    if (this.muteMs) list.push(`Звук с телефона пропадал: без звука ${inWords(this.muteMs)}.`);
+    return list;
   }
 
   /** Останавливает запись и сохраняет файл. @return {ok, file, durationSec, warning?, error?} */
   async stop() {
-    clearTimeout(this.startTimer);
-    clearInterval(this.statsTimer);
     if (this.state === 'stopping' || this.state === 'done') return { ok: false, error: 'Запись уже остановлена.' };
+    try {
+      return await this._stop();
+    } finally {
+      clearInterval(this.statsTimer);
+      namesInUse.delete(this.name);
+    }
+  }
+
+  async _stop() {
+    clearTimeout(this.startTimer);
     if (this.state === 'waiting') {
       if (this.t0 === null) {
         this.state = 'done';
@@ -461,7 +821,12 @@ class PcRecorder extends EventEmitter {
       this._startSpawn(); // кадры есть, FFmpeg ждал звук — запускаем сейчас, чтобы не потерять их
     }
     if (this.spawnPromise) await this.spawnPromise; // ещё запускается
+    clearInterval(this.statsTimer);
     const prev = this.state; // running или failed
+    if (this.audioLost) {
+      this.muteMs += (this._seconds() - this.heardUntil) * 1000;
+      this._silence((this._seconds() - this.samplesWritten / this.audioRate) * this.audioRate);
+    }
     this.state = 'stopping';
     const durationSec = Math.round(this._seconds());
     const p = this.proc;
@@ -472,37 +837,21 @@ class PcRecorder extends EventEmitter {
     }
     try { p.stdin.end(); } catch { /* уже закрыт */ }
     if (this.audioSock) this.audioSock.end();
-    // FFmpeg мог ещё не успеть подключиться за звуком — подождём, иначе закроем сервер.
-    const killTimer = setTimeout(() => { try { p.kill(); } catch { /* ignore */ } }, 60000);
-    const audioTimer = setTimeout(() => { if (!this.audioSock && this.audioServer) this.audioServer.close(); }, 5000);
-    const code = await this.exited;
-    clearTimeout(killTimer);
-    clearTimeout(audioTimer);
+    const code = await this._drained(p);
     if (this.audioServer) this.audioServer.close();
     this.state = 'done';
 
-    let size = 0;
-    try { size = fs.statSync(this.tmpPath).size; } catch { /* нет файла */ }
-    if (!size) {
-      return { ok: false, error: `Файл не записан. ${prev === 'failed' || code ? this.stderr.trim().split('\n').slice(-2).join(' ') : ''}`.trim() };
+    if (!await fileSize(this.tmpPath)) {
+      return { ok: false, error: `Файл не записан. ${prev === 'failed' || code ? lastLines(this.stderr) : ''}`.trim() };
     }
-
-    // Перепаковка в MP4 (без повторного сжатия, быстро). Не вышло — пробуем проще, затем оставляем MKV.
-    const ok = () => fs.existsSync(this.finalPath) && fs.statSync(this.finalPath).size > 0;
-    let remux = await run(this.ff.path, this._remuxArgs(this.paramsChanged ? 'keep' : 'clean'), 10 * 60 * 1000);
-    if ((remux.code !== 0 || !ok()) && this.mode === 'video') {
-      this.log('remux failed, retrying plain:', remux.stderr.trim());
-      remux = await run(this.ff.path, this._remuxArgs('plain'), 10 * 60 * 1000);
-    }
-    if (remux.code === 0 && ok()) {
-      try { fs.unlinkSync(this.tmpPath); } catch { /* занят — не страшно */ }
-      return { ok: true, file: this.finalPath, durationSec, warning: prev === 'failed' ? 'FFmpeg остановился раньше времени — сохранена записанная часть.' : '' };
-    }
-    try { fs.unlinkSync(this.finalPath); } catch { /* нет файла */ }
-    const mkv = this.finalPath.replace(/\.mp4$/, '.mkv');
-    try { fs.renameSync(this.tmpPath, mkv); } catch { /* оставим как есть */ }
-    return { ok: true, file: fs.existsSync(mkv) ? mkv : this.tmpPath, durationSec, warning: 'Не удалось перепаковать в MP4 — файл сохранён в формате MKV.' };
+    const res = await finishFile(this.ff, this.job(), {
+      log: this.log, freeBytes: this.freeBytes, onProgress: (part) => this.emit('progress', part),
+    });
+    const notes = [prev === 'failed' ? 'Сохранено то, что успело записаться.' : '', res.note, ...this._losses()];
+    return { ok: true, file: res.file, durationSec, warning: notes.filter(Boolean).join(' ') };
   }
 }
 
-module.exports = { PcRecorder, findFfmpeg, rotationFilter, FPS };
+module.exports = {
+  PcRecorder, findFfmpeg, findFfmpegAsync, recoverFile, unfinishedFiles, remuxArgs, rotationFilter, inWords, FPS,
+};
