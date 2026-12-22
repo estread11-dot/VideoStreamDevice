@@ -2,10 +2,10 @@
 <resources>
     <string name="app_name">Камера → Монитор</string>
     <string name="mode_camera">Телефон — камера</string>
-    <string name="mode_camera_hint">Задняя камера, запись видео в память, передача изображения на планшет</string>
+    <string name="mode_camera_hint">Снимает на заднюю камеру, записывает видео и передаёт изображение на планшет и компьютер</string>
     <string name="mode_monitor">Планшет — монитор</string>
-    <string name="mode_monitor_hint">Показывает изображение с телефона на весь экран</string>
-    <string name="main_network_hint">Оба устройства должны быть в одной сети Wi-Fi (интернет не нужен). Можно включить точку доступа на телефоне и подключить к ней планшет.</string>
+    <string name="mode_monitor_hint">Показывает изображение с телефона на весь экран и управляет съёмкой</string>
+    <string name="main_network_hint">Устройства должны быть в одной сети Wi-Fi (интернет не нужен). Можно включить точку доступа на телефоне и подключить к ней планшет или компьютер.</string>
     <string name="record_start">Начать запись</string>
     <string name="record_start_short">Запись</string>
     <string name="record_stop">Остановить запись</string>
