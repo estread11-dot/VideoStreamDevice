@@ -82,7 +82,7 @@ let dataDir;
 test.before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsd-test-'));
   server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js'), '--port', String(HTTP_PORT), '--no-discovery'], {
-    env: { ...process.env, VSD_DATA_DIR: dataDir }, stdio: 'ignore',
+    env: { ...process.env, VSD_DATA_DIR: dataDir, VSD_RECORD_DIR: path.join(dataDir, 'rec') }, stdio: 'ignore',
   });
   for (let i = 0; i < 100; i++) {
     const ok = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/ping`).then((r) => r.json()).catch(() => null);

@@ -846,6 +846,14 @@ const allowedOrigins = new Set([
   `http://localhost:${HTTP_PORT}`,
 ]);
 
+/** Обращаются к нашему адресу, а не к чужому имени, которое кто-то направил на этот компьютер. */
+const ourHost = (req) => allowedOrigins.has(`http://${String(req.headers.host || '').toLowerCase()}`);
+
+/** Адрес запроса; null — в нём бессмыслица («//», «http://» и подобное сервер ронять не должны). */
+function parseUrl(req) {
+  try { return new URL(`http://localhost${req.url.startsWith('/') ? req.url : '/'}`); } catch { return null; }
+}
+
 /**
  * Запрос пришёл из нашего окна, а не с чужого сайта, открытого в браузере: браузер помечает
  * такие запросы (Sec-Fetch-Site, Origin), а свой заголовок X-VSD-Window чужой сайт без
@@ -922,7 +930,18 @@ async function overlayHttp(req, res, url) {
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  try {
+    serveHttp(req, res);
+  } catch (e) { // неудачный запрос — не повод прерывать запись
+    log('http', e.stack || e);
+    try { res.writeHead(500).end(); } catch { /* ответ уже начат */ }
+  }
+});
+
+function serveHttp(req, res) {
+  if (!ourHost(req)) { res.writeHead(403).end(); return; }
+  const url = parseUrl(req);
+  if (!url) { res.writeHead(400).end(); return; }
   if (url.pathname === '/api/quit') {
     // Программа запуска останавливает сервер перед обновлением или удалением программы.
     if (req.method !== 'POST' || !fromOurWindow(req, true)) { res.writeHead(403).end(); return; }
@@ -945,6 +964,7 @@ const server = http.createServer((req, res) => {
   }
   let rel;
   try { rel = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname); } catch { res.writeHead(400).end(); return; }
+  if (rel.includes('\0')) { res.writeHead(400).end(); return; }
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403).end(); return; }
   fs.readFile(file, (err, data) => {
@@ -953,16 +973,25 @@ const server = http.createServer((req, res) => {
       'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
       'X-Content-Type-Options': 'nosniff',
+      // Чужая страница не может показать наше окно внутри себя и подсунуть его кнопки под щелчок.
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'",
     });
     res.end(data);
   });
-});
+}
+
+// Обычные 5 секунд иногда кончались ровно тогда, когда окно отправляло следующий запрос, и он терялся.
+server.keepAliveTimeout = 60000;
 
 server.on('upgrade', (req, socket) => {
-  const url = new URL(req.url, 'http://localhost');
+  // С этой минуты за соединение отвечаем мы: без обработчика его внезапный обрыв завершил бы сервер.
+  socket.on('error', () => socket.destroy());
+  const url = parseUrl(req);
   // Защита: подключаться к серверу может только наше окно, а не чужие сайты в браузере.
-  if (url.pathname !== '/ws' || !allowedOrigins.has(req.headers.origin)) {
+  if (!url || url.pathname !== '/ws' || !ourHost(req) || !allowedOrigins.has(req.headers.origin)) {
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+    setTimeout(() => socket.destroy(), 1000).unref();
     return;
   }
   const ws = acceptUpgrade(req, socket);
