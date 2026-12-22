@@ -517,7 +517,7 @@ const overlayPanel = (() => {
     const wanted = style.size / 100 * short;
     try { await document.fonts.load(cssFont(style, wanted), text); } catch { /* запасной шрифт */ }
     const c = document.createElement('canvas');
-    const g = c.getContext('2d');
+    const g = c.getContext('2d', { willReadFrequently: true }); // рисует процессор: для видеокарты холст бывает слишком длинным
     const s = style.caps ? text.toUpperCase() : text;
     /** Размеры строки, если буквы — size точек. */
     const measure = (size) => {
