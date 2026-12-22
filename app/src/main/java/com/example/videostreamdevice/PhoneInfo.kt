@@ -29,6 +29,7 @@ data class PhoneInfo(
     /** Заряда или места осталось мало — на экране это выделяется. */
     val lowBattery: Boolean get() = battery in 0..15 && !charging
     val lowSpace: Boolean get() = recordMinutes in 0..9
+    val needsAttention: Boolean get() = lowBattery || lowSpace || hot
 
     fun toJson(): ByteArray = JSONObject()
         .put("app", app)

@@ -7,6 +7,7 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -34,6 +35,10 @@ class StreamClient(private val host: String, private val port: Int, private val 
         fun onState(state: State, detail: String)
         fun onStatus(status: Status)
         fun onFrame(bitmap: Bitmap, rotation: Int)
+        /** Сведения о телефоне: заряд, место, увеличение (приложение 0.8+). */
+        fun onInfo(info: PhoneInfo)
+        /** Пояснение с телефона: почему команда не выполнена. */
+        fun onNotice(text: String)
     }
 
     @Volatile private var running = false
@@ -42,6 +47,13 @@ class StreamClient(private val host: String, private val port: Int, private val 
     /** Отправка в текущую сессию (null — сейчас нет связи). */
     @Volatile private var sessionSend: ((Int, Long) -> Unit)? = null
     private val commands = Executors.newSingleThreadExecutor()
+
+    /** Неудачных попыток подряд. Сбрасывается только первым настоящим сообщением телефона. */
+    private var attempt = 0
+    /** Связь с этим телефоном уже была. */
+    private var wasConnected = false
+    /** По адресу отвечает что-то другое (роутер, компьютер…). */
+    private var foreign = false
 
     /** Команда телефону (MSG_TORCH, MSG_PHONE_RECORD …). Сеть — не в главном потоке. */
     fun sendCommand(type: Int, value: Long) {
@@ -66,17 +78,14 @@ class StreamClient(private val host: String, private val port: Int, private val 
     }
 
     private fun loop() {
-        var attempt = 0
         while (running) {
-            cb.onState(if (attempt == 0) State.CONNECTING else State.RECONNECTING,
-                if (attempt == 0) "Подключение к $host…" else "Нет связи с телефоном. Переподключение (попытка $attempt)…")
+            cb.onState(if (attempt == 0) State.CONNECTING else State.RECONNECTING, describeAttempt())
             try {
                 val s = Socket()
                 socket = s
                 s.tcpNoDelay = true
                 s.connect(InetSocketAddress(host, port), 3000)
                 s.soTimeout = Protocol.READ_TIMEOUT_MS
-                attempt = 0
                 runSession(s)
             } catch (e: Exception) {
                 Log.i(TAG, "session ended: ${e.message}")
@@ -91,6 +100,15 @@ class StreamClient(private val host: String, private val port: Int, private val 
                 break
             }
         }
+    }
+
+    private fun describeAttempt(): String = when {
+        foreign -> "По адресу $host отвечает не приложение-камера. Проверьте адрес на экране телефона (попытка $attempt)…"
+        attempt == 0 -> "Подключение к $host…"
+        wasConnected -> "Нет связи с телефоном. Переподключение (попытка $attempt)…"
+        attempt < 3 -> "Телефон $host пока не отвечает (попытка $attempt)…"
+        else -> "Телефон $host не отвечает (попытка $attempt).\n" +
+            "Откройте на нём «Телефон — камера» и проверьте, что оба устройства в одной сети Wi-Fi."
     }
 
     private class Pending(val jpeg: ByteArray, val rotation: Int, val sentAtMs: Long)
@@ -133,7 +151,12 @@ class StreamClient(private val host: String, private val port: Int, private val 
                         slot = null
                         taken
                     } ?: break
-                    val bmp = BitmapFactory.decodeByteArray(p.jpeg, 0, p.jpeg.size)
+                    val bmp = try {
+                        BitmapFactory.decodeByteArray(p.jpeg, 0, p.jpeg.size)
+                    } catch (e: OutOfMemoryError) {
+                        Log.w(TAG, "no memory for a frame") // пропускаем один кадр, а не всё приложение
+                        null
+                    }
                     if (bmp != null) cb.onFrame(bmp, p.rotation)
                     send(Protocol.MSG_ACK, p.sentAtMs)
                 }
@@ -149,24 +172,34 @@ class StreamClient(private val host: String, private val port: Int, private val 
                 val h = try {
                     Protocol.readHeader(input)
                 } catch (e: SocketTimeoutException) {
-                    throw java.io.IOException("телефон не отвечает ${Protocol.READ_TIMEOUT_MS / 1000} с")
+                    throw IOException("телефон не отвечает ${Protocol.READ_TIMEOUT_MS / 1000} с")
+                } catch (e: Protocol.FormatException) {
+                    foreign = !announced
+                    throw e
                 }
                 val payload = ByteArray(h.payloadLength)
                 input.readFully(payload)
                 if (!announced) {
                     announced = true
+                    attempt = 0
+                    foreign = false
+                    wasConnected = true
                     cb.onState(State.CONNECTED, "Подключено к $host")
                 }
                 cb.onStatus(Status(h.flags, h.recordingMs, h.rttMs))
-                if (h.type == Protocol.MSG_FRAME) {
-                    val dropped: Pending?
-                    synchronized(slotLock) {
-                        dropped = slot
-                        slot = Pending(payload, h.rotation, h.sentAtMs)
-                        slotLock.notifyAll()
+                when (h.type) {
+                    Protocol.MSG_FRAME -> {
+                        val dropped: Pending?
+                        synchronized(slotLock) {
+                            dropped = slot
+                            slot = Pending(payload, h.rotation, h.sentAtMs)
+                            slotLock.notifyAll()
+                        }
+                        // Кадр не успели показать — сразу подтверждаем, чтобы телефон не ждал.
+                        if (dropped != null) send(Protocol.MSG_ACK, dropped.sentAtMs)
                     }
-                    // Кадр не успели показать — сразу подтверждаем, чтобы телефон не ждал.
-                    if (dropped != null) send(Protocol.MSG_ACK, dropped.sentAtMs)
+                    Protocol.MSG_INFO -> PhoneInfo.fromJson(payload)?.let { cb.onInfo(it) }
+                    Protocol.MSG_NOTICE -> cb.onNotice(String(payload, Charsets.UTF_8))
                 }
             }
         } finally {

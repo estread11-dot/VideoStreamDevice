@@ -47,9 +47,18 @@ class NsdHelper(context: Context) {
     // ---------- Планшет: искать сервисы ----------
     data class Found(val name: String, val host: String, val port: Int)
 
+    /** Найденное имя, адрес которого ещё узнаём. */
+    private class Job(val info: NsdServiceInfo) {
+        var attempts = 0
+        /** Телефон успел исчезнуть из сети. */
+        var lost = false
+    }
+
     private var discovery: NsdManager.DiscoveryListener? = null
-    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
-    private var resolving = false
+    private val resolveQueue = ArrayDeque<Job>()
+    /** Адреса узнаём по одному: до Android 14 система не умеет искать несколько сразу. */
+    private var current: Job? = null
+    private var currentListener: NsdManager.ResolveListener? = null
     private var onFound: ((Found) -> Unit)? = null
     private var onLost: ((String) -> Unit)? = null
 
@@ -58,54 +67,119 @@ class NsdHelper(context: Context) {
         if (discovery != null) return
         this.onFound = onFound
         this.onLost = onLost
+        discover()
+    }
+
+    private fun discover() {
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, code: Int) { Log.w(TAG, "discovery failed $code") }
+            override fun onStartDiscoveryFailed(serviceType: String, code: Int) {
+                Log.w(TAG, "discovery failed $code")
+                val failed = this
+                main.post { retryDiscovery(failed) }
+            }
             override fun onStopDiscoveryFailed(serviceType: String, code: Int) {}
             override fun onServiceFound(info: NsdServiceInfo) {
-                main.post { resolveQueue.addLast(info); resolveNext() }
+                val from = this
+                main.post { if (discovery === from) enqueue(info) }
             }
             override fun onServiceLost(info: NsdServiceInfo) {
-                main.post { this@NsdHelper.onLost?.invoke(info.serviceName) }
+                val from = this
+                main.post { if (discovery === from) forget(info.serviceName) }
             }
         }
         discovery = l
         try { nsd.discoverServices(Protocol.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, l) } catch (e: Exception) {
-            Log.w(TAG, "discover", e); discovery = null
+            Log.w(TAG, "discover", e)
+            retryDiscovery(l)
         }
     }
 
+    /** Поиск не запустился (сеть ещё поднимается) — пробуем снова через 3 с. */
+    private fun retryDiscovery(failed: NsdManager.DiscoveryListener) {
+        if (discovery !== failed) return
+        main.postDelayed({ if (discovery === failed) discover() }, 3000)
+    }
+
     fun stopDiscovery() {
-        discovery?.let { try { nsd.stopServiceDiscovery(it) } catch (_: Exception) {} }
+        val l = discovery
         discovery = null
-        resolveQueue.clear()
         onFound = null
         onLost = null
+        resolveQueue.clear()
+        main.removeCallbacksAndMessages(null)
+        currentListener?.let { cancelResolve(it) }
+        current = null
+        currentListener = null
+        if (l != null) try { nsd.stopServiceDiscovery(l) } catch (_: Exception) {}
+    }
+
+    private fun enqueue(info: NsdServiceInfo) {
+        val name = info.serviceName
+        // Один телефон система может найти несколько раз (по разным интерфейсам).
+        if (resolveQueue.any { it.info.serviceName == name } || current?.let { !it.lost && it.info.serviceName == name } == true) return
+        resolveQueue.addLast(Job(info))
+        resolveNext()
+    }
+
+    private fun forget(name: String) {
+        resolveQueue.removeAll { it.info.serviceName == name }
+        current?.let { if (it.info.serviceName == name) it.lost = true }
+        onLost?.invoke(name)
     }
 
     @Suppress("DEPRECATION") // resolveService работает на всех версиях; новый API — только с Android 14
     private fun resolveNext() {
-        if (resolving || discovery == null) return
-        val next = resolveQueue.removeFirstOrNull() ?: return
-        resolving = true
-        try {
-            nsd.resolveService(next, object : NsdManager.ResolveListener {
-                override fun onResolveFailed(info: NsdServiceInfo, code: Int) {
-                    main.post { resolving = false; resolveNext() }
-                }
-                override fun onServiceResolved(info: NsdServiceInfo) {
-                    val host = hostOf(info)
-                    main.post {
-                        resolving = false
-                        if (host != null) onFound?.invoke(Found(info.serviceName, host, info.port))
-                        resolveNext()
-                    }
-                }
-            })
-        } catch (e: Exception) {
-            resolving = false
+        if (current != null || discovery == null) return
+        val job = resolveQueue.removeFirstOrNull() ?: return
+        job.attempts++
+        val l = object : NsdManager.ResolveListener {
+            override fun onResolveFailed(info: NsdServiceInfo, code: Int) {
+                val from = this
+                main.post { finished(job, from, null) }
+            }
+            override fun onServiceResolved(info: NsdServiceInfo) {
+                val from = this
+                val host = hostOf(info)
+                main.post { finished(job, from, host?.let { Found(info.serviceName, it, info.port) }) }
+            }
         }
+        current = job
+        currentListener = l
+        // Android иногда не отвечает вовсе — тогда из-за одного телефона не нашлись бы и остальные.
+        main.postDelayed({
+            if (currentListener === l) {
+                Log.w(TAG, "resolve timeout: ${job.info.serviceName}")
+                cancelResolve(l)
+                finished(job, l, null)
+            }
+        }, RESOLVE_TIMEOUT_MS)
+        try {
+            nsd.resolveService(job.info, l)
+        } catch (e: Exception) {
+            Log.w(TAG, "resolve", e)
+            finished(job, l, null)
+        }
+    }
+
+    private fun finished(job: Job, from: NsdManager.ResolveListener, found: Found?) {
+        if (currentListener !== from) return // запоздалый ответ на уже оставленный запрос
+        current = null
+        currentListener = null
+        if (found != null) {
+            if (!job.lost) onFound?.invoke(found)
+        } else if (!job.lost && job.attempts < MAX_ATTEMPTS) {
+            // Не вышло (часто — «система занята другим поиском»): чуть позже ещё раз.
+            main.postDelayed({
+                if (discovery != null && !job.lost) { resolveQueue.addLast(job); resolveNext() }
+            }, 1000)
+        }
+        resolveNext()
+    }
+
+    private fun cancelResolve(l: NsdManager.ResolveListener) {
+        if (Build.VERSION.SDK_INT >= 34) try { nsd.stopServiceResolution(l) } catch (_: Exception) {}
     }
 
     @Suppress("DEPRECATION")
@@ -117,5 +191,9 @@ class NsdHelper(context: Context) {
         return info.host?.hostAddress
     }
 
-    companion object { private const val TAG = "NsdHelper" }
+    companion object {
+        private const val TAG = "NsdHelper"
+        private const val RESOLVE_TIMEOUT_MS = 5000L
+        private const val MAX_ATTEMPTS = 3
+    }
 }

@@ -10,7 +10,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -23,8 +27,12 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
+import androidx.core.widget.doAfterTextChanged
 import com.example.videostreamdevice.databinding.ActivityMonitorBinding
 import com.google.android.material.button.MaterialButton
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** Режим «Планшет — монитор». */
 class MonitorActivity : AppCompatActivity() {
@@ -46,6 +54,20 @@ class MonitorActivity : AppCompatActivity() {
     private var fpsWindowStart = 0L
     private var hasFrame = false
     private var frameLandscape = false
+    /** Состояние телефона перед обрывом связи: запись на нём, скорее всего, продолжается. */
+    private var flagsBeforeLoss = 0
+    /** Заряд, место, увеличение (null — телефон со старым приложением). */
+    private var phone: PhoneInfo? = null
+    private var noticeUntil = 0L
+    /** Самый свежий ещё не показанный кадр: если экран занят, старые кадры не копятся в памяти. */
+    private val newest = AtomicReference<Shown?>(null)
+    private class Shown(val gen: Int, val bitmap: Bitmap, val rotation: Int)
+    private lateinit var wifi: WifiKeeper
+    /** К телефону, который был в прошлый раз, подключаемся сами — один раз и пока ничего не выбрали вручную. */
+    private var autoConnect = true
+    // Увеличение щипком.
+    private var zoomWanted = 0
+    private var zoomSentAt = 0L
     private val found = LinkedHashMap<String, NsdHelper.Found>()
     private var torchDefaultBg: ColorStateList? = null
     private var torchDefaultText: ColorStateList? = null
@@ -59,12 +81,19 @@ class MonitorActivity : AppCompatActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC
         nsd = NsdHelper(this)
         chimes = ChimePlayer(this)
+        wifi = WifiKeeper(this)
+        host = savedInstanceState?.getString(STATE_HOST)
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val pad = (12 * resources.displayMetrics.density).toInt()
             binding.overlay.setPadding(bars.left + pad, pad, bars.right + pad, bars.bottom + pad)
-            binding.connectPanel.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            // Поле адреса не должно прятаться под клавиатурой.
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            binding.connectPanel.setPadding(bars.left, bars.top, bars.right, max(bars.bottom, ime.bottom))
+            if (ime.bottom > 0 && binding.editHost.hasFocus()) binding.connectPanel.post {
+                binding.connectPanel.requestChildFocus(binding.editHost, binding.editHost)
+            }
             insets
         }
 
@@ -88,7 +117,14 @@ class MonitorActivity : AppCompatActivity() {
             client?.sendCommand(Protocol.MSG_PHONE_RECORD, if (busy) 0 else 1)
         }
 
+        binding.btnZoom.setOnClickListener {
+            val p = phone ?: return@setOnClickListener
+            // По кругу: 1× → 2× → 4× → 1×.
+            setZoom(when { p.zoom < 195 -> 200; p.zoom < 395 && p.zoomMax >= 400 -> 400; else -> 100 }, now = true)
+        }
+
         binding.editHost.setText(prefs.getString(KEY_HOST, ""))
+        binding.editHost.doAfterTextChanged { if (binding.editHost.hasFocus()) autoConnect = false }
         binding.btnConnect.setOnClickListener { connectToTyped() }
         binding.editHost.setOnEditorActionListener { _, actionId, event ->
             if (actionId == EditorInfo.IME_ACTION_GO ||
@@ -97,10 +133,11 @@ class MonitorActivity : AppCompatActivity() {
             } else false
         }
         binding.btnDisconnect.setOnClickListener { disconnect() }
-        // Касание экрана показывает/скрывает панель управления.
+        // Касание экрана показывает/скрывает панель управления; двумя пальцами — увеличение камеры.
         binding.streamView.setOnClickListener {
             if (client != null) binding.overlay.isVisible = !binding.overlay.isVisible
         }
+        setUpPinch()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -112,10 +149,20 @@ class MonitorActivity : AppCompatActivity() {
         updateUi()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_HOST, host)
+    }
+
     override fun onStart() {
         super.onStart()
+        wifi.acquire()
         nsd.startDiscovery(
-            onFound = { f -> found[f.name] = f; renderFound() },
+            onFound = { f ->
+                found[f.name] = f
+                renderFound()
+                if (autoConnect && host == null && f.host == prefs.getString(KEY_HOST, "")) connect(f.host)
+            },
             onLost = { name -> found.remove(name); renderFound() },
         )
         // Если до сворачивания были подключены — подключаемся снова.
@@ -128,6 +175,7 @@ class MonitorActivity : AppCompatActivity() {
         found.clear()
         renderFound()
         stopClient()
+        wifi.release()
         main.removeCallbacksAndMessages(null)
         super.onStop()
     }
@@ -140,13 +188,15 @@ class MonitorActivity : AppCompatActivity() {
     // ---------------- Подключение ----------------
 
     private fun connectToTyped() {
-        val text = binding.editHost.text.toString().trim()
-        if (text.isEmpty()) {
-            binding.txtConnectState.text = "Введите адрес, показанный на экране телефона."
+        // Допускаем «192.168.1.23:8765», а также запятые вместо точек: на цифровой клавиатуре они рядом.
+        val h = binding.editHost.text.toString().filterNot { it.isWhitespace() }.replace(',', '.')
+            .substringAfter("//").substringBefore('/').substringBefore(':')
+        if (!HOST.matches(h)) {
+            stateDetail = if (h.isEmpty()) "Введите адрес, показанный на экране телефона."
+                else "Это не похоже на адрес. Введите его, как на экране телефона, например 192.168.1.23."
+            updateUi()
             return
         }
-        // Допускаем ввод «192.168.1.23:8765».
-        val h = text.substringBefore(':')
         connect(h)
     }
 
@@ -156,6 +206,7 @@ class MonitorActivity : AppCompatActivity() {
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(binding.editHost.windowToken, 0)
         host = h
+        autoConnect = false
         startClient(h)
     }
 
@@ -163,6 +214,10 @@ class MonitorActivity : AppCompatActivity() {
         stopClient()
         hasFrame = false
         lastStatus = null
+        flagsBeforeLoss = 0
+        phone = null
+        noticeUntil = 0
+        newest.set(null)
         binding.streamView.clear()
         val gen = ++clientGen // колбэки от старых клиентов игнорируются
         val c = StreamClient(h, Protocol.PORT, object : StreamClient.Callback {
@@ -173,7 +228,13 @@ class MonitorActivity : AppCompatActivity() {
                 main.post { if (gen == clientGen) onStatusReceived(status) }
             }
             override fun onFrame(bitmap: Bitmap, rotation: Int) {
-                main.post { if (gen == clientGen) onFrameReceived(bitmap, rotation) }
+                if (newest.getAndSet(Shown(gen, bitmap, rotation)) == null) main.post(showNewest)
+            }
+            override fun onInfo(info: PhoneInfo) {
+                main.post { if (gen == clientGen) { phone = info; updateUi() } }
+            }
+            override fun onNotice(text: String) {
+                main.post { if (gen == clientGen) showNotice(text) }
             }
         })
         client = c
@@ -185,6 +246,11 @@ class MonitorActivity : AppCompatActivity() {
 
     private var clientGen = 0
 
+    private val showNewest = Runnable {
+        val f = newest.getAndSet(null) ?: return@Runnable
+        if (f.gen == clientGen) onFrameReceived(f.bitmap, f.rotation)
+    }
+
     private fun stopClient() {
         val c = client ?: return
         client = null
@@ -195,6 +261,7 @@ class MonitorActivity : AppCompatActivity() {
 
     private fun disconnect() {
         host = null
+        autoConnect = false
         stopClient()
         binding.streamView.clear()
         hasFrame = false
@@ -206,7 +273,13 @@ class MonitorActivity : AppCompatActivity() {
     private fun onClientState(s: StreamClient.State, detail: String) {
         state = s
         stateDetail = detail
-        if (s != StreamClient.State.CONNECTED) lastStatus = null
+        if (s == StreamClient.State.CONNECTED) {
+            flagsBeforeLoss = 0
+        } else {
+            lastStatus?.let { flagsBeforeLoss = it.flags }
+            lastStatus = null
+            phone = null
+        }
         updateUi()
     }
 
@@ -234,6 +307,57 @@ class MonitorActivity : AppCompatActivity() {
         frameLandscape = if (rotation % 180 == 0) bmp.width > bmp.height else bmp.height > bmp.width
         lastFrameAt = SystemClock.elapsedRealtime()
         framesInWindow++
+    }
+
+    /** Пояснение с телефона — поверх картинки, на несколько секунд. */
+    private fun showNotice(text: String) {
+        binding.txtNotice.text = text
+        noticeUntil = SystemClock.elapsedRealtime() + NOTICE_MS
+        updateUi()
+    }
+
+    // ---------------- Увеличение камеры ----------------
+
+    @SuppressLint("ClickableViewAccessibility") // щипок двумя пальцами; касание обрабатывается как обычно, есть и кнопка
+    private fun setUpPinch() {
+        var pinching = false
+        val detector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            private var exact = 0f
+            override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+                val p = phone
+                if (client == null || p == null || !p.canZoom) return false
+                exact = p.zoom.toFloat()
+                return true
+            }
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                val p = phone ?: return false
+                exact = (exact * d.scaleFactor).coerceIn(p.zoomMin.toFloat(), p.zoomMax.toFloat())
+                setZoom(exact.roundToInt(), now = false)
+                return true
+            }
+            override fun onScaleEnd(d: ScaleGestureDetector) = setZoom(exact.roundToInt(), now = true)
+        })
+        binding.streamView.setOnTouchListener { v, e ->
+            detector.onTouchEvent(e)
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) pinching = false
+            if (e.pointerCount > 1 && !pinching) {
+                // Жест двумя пальцами — не касание: панель управления не переключаем.
+                pinching = true
+                val cancel = MotionEvent.obtain(e).also { it.action = MotionEvent.ACTION_CANCEL }
+                v.onTouchEvent(cancel)
+                cancel.recycle()
+            }
+            pinching
+        }
+    }
+
+    /** @param now отправить сразу; иначе — не чаще 20 раз в секунду, пока двигаются пальцы. */
+    private fun setZoom(zoom100: Int, now: Boolean) {
+        val t = SystemClock.elapsedRealtime()
+        if (zoom100 <= 0 || (!now && (zoom100 == zoomWanted || t - zoomSentAt < 50))) return
+        zoomWanted = zoom100
+        zoomSentAt = t
+        client?.sendCommand(Protocol.MSG_ZOOM, zoom100.toLong())
     }
 
     private fun renderFound() {
@@ -274,6 +398,7 @@ class MonitorActivity : AppCompatActivity() {
             binding.recFrame.isVisible = false
             binding.txtLost.isVisible = false
             binding.txtOrientWarn.isVisible = false
+            binding.txtNotice.isVisible = false
             binding.overlay.isVisible = false
             return
         }
@@ -281,21 +406,40 @@ class MonitorActivity : AppCompatActivity() {
         val st = lastStatus
         val flags = st?.flags ?: 0
         val recording = flags and Protocol.FLAG_RECORDING != 0
+        val saving = flags and Protocol.FLAG_SAVING != 0
         val pcRecording = flags and (Protocol.FLAG_PC_RECORDING or Protocol.FLAG_PC_STARTING) != 0
         val starting = flags and Protocol.FLAG_RECORDING_STARTING != 0
-        binding.txtRec.isVisible = recording || pcRecording
-        binding.recFrame.isVisible = recording || pcRecording
-        if (recording) binding.txtRec.text = "● ЗАПИСЬ  ${NetUtils.formatDuration(st!!.recordingMs)}"
-        else if (pcRecording) binding.txtRec.text = "● ЗАПИСЬ НА КОМПЬЮТЕР"
+        // Связь пропала во время записи: сама запись от связи не зависит, но подтвердить это сейчас нечем.
+        val lostRecording = st == null && flagsBeforeLoss and Protocol.FLAG_RECORDING != 0
+        val lostPcRecording = st == null && flagsBeforeLoss and Protocol.FLAG_PC_RECORDING != 0
+        val lost = lostRecording || lostPcRecording
+        binding.txtRec.isVisible = recording || pcRecording || lost
+        binding.recFrame.isVisible = recording || pcRecording || lost
+        binding.txtRec.text = when {
+            saving -> "СОХРАНЕНИЕ  ${NetUtils.formatDuration(st!!.recordingMs)}"
+            recording -> "● ЗАПИСЬ  ${NetUtils.formatDuration(st!!.recordingMs)}"
+            pcRecording -> "● ЗАПИСЬ НА КОМПЬЮТЕР"
+            lostRecording -> "● ЗАПИСЬ — НЕТ СВЯЗИ"
+            lostPcRecording -> "● ЗАПИСЬ НА КОМПЬЮТЕР — НЕТ СВЯЗИ"
+            else -> ""
+        }
+        val amber = if (lost) ColorStateList.valueOf(ContextCompat.getColor(this, R.color.warn_amber)) else null
+        if (binding.txtRec.backgroundTintList != amber) {
+            binding.txtRec.backgroundTintList = amber
+            binding.recFrame.backgroundTintList = amber
+            binding.txtRec.setTextColor(if (lost) Color.BLACK else Color.WHITE)
+        }
         binding.txtOrientWarn.isVisible = flags and Protocol.FLAG_ORIENTATION_MISMATCH != 0
 
         val now = SystemClock.elapsedRealtime()
+        binding.txtNotice.isVisible = now < noticeUntil
         val stale = hasFrame && now - lastFrameAt > 1500
         binding.txtLost.isVisible = state != StreamClient.State.CONNECTED || !hasFrame || stale
         binding.txtLost.text = when {
             state == StreamClient.State.CONNECTING -> "Подключение к $host…"
             state == StreamClient.State.RECONNECTING ->
-                stateDetail + (if (hasFrame) "\nНа экране последний полученный кадр." else "")
+                stateDetail + (if (lostRecording) "\nЗапись в память телефона от связи не зависит и продолжается." else "") +
+                    (if (hasFrame) "\nНа экране последний полученный кадр." else "")
             !hasFrame -> "Подключено. Ожидание изображения с камеры…"
             stale -> "Изображение не обновляется ${(now - lastFrameAt) / 1000} с…"
             else -> ""
@@ -316,8 +460,11 @@ class MonitorActivity : AppCompatActivity() {
             torchDefaultText?.let { binding.btnTorch.setTextColor(it) }
             binding.btnTorch.iconTint = torchDefaultIcon
         }
+        binding.btnZoom.isVisible = remote && phone?.canZoom == true
+        phone?.let { binding.btnZoom.text = PhoneInfo.formatZoom(it.zoom) }
         binding.btnRecord.isVisible = remote
         when {
+            saving -> { binding.btnRecord.text = getString(R.string.record_saving); binding.btnRecord.isEnabled = false }
             pcRecording -> { binding.btnRecord.text = getString(R.string.recording_on_pc); binding.btnRecord.isEnabled = false }
             starting -> { binding.btnRecord.text = getString(R.string.record_starting); binding.btnRecord.isEnabled = true }
             recording -> { binding.btnRecord.text = getString(R.string.record_stop); binding.btnRecord.isEnabled = true }
@@ -327,7 +474,7 @@ class MonitorActivity : AppCompatActivity() {
             }
         }
 
-        val sb = StringBuilder()
+        val sb = SpannableStringBuilder()
         sb.append(when (state) {
             StreamClient.State.CONNECTED -> "● Связь: $host"
             StreamClient.State.CONNECTING -> "○ Подключение: $host"
@@ -344,7 +491,16 @@ class MonitorActivity : AppCompatActivity() {
                 if (flags and Protocol.FLAG_FALLBACK != 0) sb.append("  •  резервный режим камеры")
             }
         }
-        binding.txtStatus.text = sb.toString()
+        phone?.describe()?.takeIf { it.isNotEmpty() }?.let { text ->
+            sb.append("\n")
+            val from = sb.length
+            sb.append("Телефон: ").append(text)
+            // Скоро сядет или кончится место — выделяем, чтобы заметили до того, как запись прервётся.
+            if (phone?.needsAttention == true) {
+                sb.setSpan(ForegroundColorSpan(ContextCompat.getColor(this, R.color.warn_amber)), from, sb.length, 0)
+            }
+        }
+        binding.txtStatus.text = sb
     }
 
     private fun setFullscreen(on: Boolean) {
@@ -360,5 +516,8 @@ class MonitorActivity : AppCompatActivity() {
     companion object {
         private const val KEY_HOST = "host"
         private const val KEY_MIRROR = "mirror"
+        private const val STATE_HOST = "host"
+        private const val NOTICE_MS = 12_000L
+        private val HOST = Regex("[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
     }
 }

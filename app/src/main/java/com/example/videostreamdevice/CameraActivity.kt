@@ -23,7 +23,6 @@ import java.util.concurrent.Executor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
-import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.PowerManager
 import android.os.StatFs
@@ -270,7 +269,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     private lateinit var chimes: ChimePlayer
     private var viewersText = ""
     private var viewersAt = 0L
-    private var wifiLock: WifiManager.WifiLock? = null
+    private lateinit var wifi: WifiKeeper
     /** Сообщение на экране — об ошибке сервера: исчезнет само, когда сервер заработает. */
     private var serverErrorShown = false
     private var backPressedAt = 0L
@@ -326,6 +325,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         server = StreamServer(this)
         nsd = NsdHelper(this)
         chimes = ChimePlayer(this)
+        wifi = WifiKeeper(this)
         mic = MicStreamer(onState = { ok -> main.post { onMicState(ok) } }) { us, rate, pcm -> server.offerAudio(us, rate, pcm) }
         displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
 
@@ -397,7 +397,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         // Разрешение на микрофон могли выдать в настройках, пока экран был скрыт.
         audioGranted = granted(Manifest.permission.RECORD_AUDIO)
         if (audioGranted && binding.txtMessage.text == NO_MIC) hideMessage()
-        acquireWifiLock()
+        wifi.acquire()
         if (orientationListener.canDetectOrientation()) orientationListener.enable()
         displayManager.registerDisplayListener(displayListener, main)
         server.start()
@@ -425,7 +425,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         nsd.unregister()
         server.stop()
         viewersText = ""
-        wifiLock?.let { if (it.isHeld) it.release() }
+        wifi.release()
         main.removeCallbacksAndMessages(null)
         super.onStop()
     }
@@ -448,18 +448,6 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         fallbackExecutor.shutdown()
         chimes.release()
         super.onDestroy()
-    }
-
-    /** Пока открыт экран камеры, Wi-Fi не «засыпает» между кадрами: меньше рывков и обрывов. */
-    @SuppressLint("WakelockTimeout") // отпускаем в onStop
-    private fun acquireWifiLock() {
-        try {
-            val lock = wifiLock ?: (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
-                .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "vsd:camera").also { it.setReferenceCounted(false); wifiLock = it }
-            lock.acquire()
-        } catch (e: Exception) {
-            Log.w(TAG, "wifi lock", e)
-        }
     }
 
     // ---------------- Разрешения ----------------

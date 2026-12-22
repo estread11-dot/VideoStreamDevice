@@ -214,9 +214,12 @@ object Protocol {
         out.writeInt(payloadLength)
     }
 
+    /** Собеседник говорит не на нашем протоколе. */
+    class FormatException(message: String) : IOException(message)
+
     fun readHeader(input: DataInputStream): Header {
         val magic = input.readInt()
-        if (magic != MAGIC) throw IOException("Неверный формат данных (это не наше приложение?)")
+        if (magic != MAGIC) throw FormatException("Неверный формат данных (это не наше приложение?)")
         val h = Header(
             type = input.readInt(),
             rotation = input.readInt(),
@@ -227,7 +230,7 @@ object Protocol {
             payloadLength = input.readInt(),
         )
         if (h.payloadLength < 0 || h.payloadLength > MAX_PAYLOAD) {
-            throw IOException("Некорректный размер кадра: ${h.payloadLength}")
+            throw FormatException("Некорректный размер кадра: ${h.payloadLength}")
         }
         return h
     }

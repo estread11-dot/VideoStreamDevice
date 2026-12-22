@@ -11,6 +11,7 @@
     <string name="record_starting">Запуск…</string>
     <string name="record_saving">Сохранение…</string>
     <string name="zoom">Увеличение</string>
+    <string name="updates">Новые версии на GitHub</string>
     <string name="recording_on_pc">Идёт запись на компьютер</string>
     <string name="torch">Подсветка</string>
     <string name="torch_on">Подсветка вкл.</string>

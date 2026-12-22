@@ -33,22 +33,44 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- Телефон повернули во время записи. -->
-    <TextView
-        android:id="@+id/txtOrientWarn"
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
         android:layout_marginHorizontal="24dp"
         android:layout_marginTop="64dp"
-        android:background="@drawable/overlay_box"
-        android:gravity="center"
-        android:maxWidth="640dp"
-        android:padding="10dp"
-        android:text="@string/orientation_warning"
-        android:textColor="@color/warn_amber"
-        android:textSize="16sp"
-        android:visibility="gone" />
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <!-- Телефон повернули во время записи. -->
+        <TextView
+            android:id="@+id/txtOrientWarn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/overlay_box"
+            android:gravity="center"
+            android:maxWidth="640dp"
+            android:padding="10dp"
+            android:text="@string/orientation_warning"
+            android:textColor="@color/warn_amber"
+            android:textSize="16sp"
+            android:visibility="gone" />
+
+        <!-- Пояснение с телефона: почему команда не выполнена, что случилось с записью. -->
+        <TextView
+            android:id="@+id/txtNotice"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:background="@drawable/overlay_box"
+            android:gravity="center"
+            android:maxWidth="640dp"
+            android:padding="10dp"
+            android:textColor="@android:color/white"
+            android:textSize="16sp"
+            android:visibility="gone" />
+    </LinearLayout>
 
     <!-- Крупное предупреждение о потере связи. -->
     <TextView
@@ -104,6 +126,18 @@
                 android:text="@string/torch"
                 android:visibility="gone"
                 app:icon="@drawable/ic_flashlight" />
+
+            <!-- Увеличение камеры: касание — 1×, 2×, 4×; плавно — двумя пальцами по картинке. -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnZoom"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="12dp"
+                android:contentDescription="@string/zoom"
+                android:minWidth="64dp"
+                android:paddingHorizontal="16dp"
+                android:visibility="gone" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnRecord"
