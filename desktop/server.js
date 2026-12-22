@@ -304,6 +304,8 @@ const tk = {
   output: null,
   picking: false,
   sentAt: 0,
+  choice: 0,        // номер последнего выбора видео: ответ о выбранном раньше уже не нужен
+  refresh: '',      // список видео сейчас обновляется: '' | 'running' | 'again' (попросили ещё раз)
 };
 
 function tickerInfo() {
@@ -318,44 +320,59 @@ function tickerInfo() {
   };
 }
 
-function tickerRefreshRecent() {
-  const files = [...(config.tickerRecent || []), ...ticker.recentVideos(recordDir(), 6)];
-  const seen = new Set();
-  tk.recent = files
-    .filter((f) => typeof f === 'string' && !seen.has(f.toLowerCase()) && seen.add(f.toLowerCase()))
-    .map((f) => { try { return { f, t: fs.statSync(f).mtimeMs }; } catch { return null; } })
-    .filter(Boolean)
-    .sort((a, b) => b.t - a.t)
-    .slice(0, 6)
-    .map((x) => x.f);
+/**
+ * Обновить список недавних видео. Диски опрашиваются в фоне: сетевой диск выключенного компьютера отвечает
+ * через десятки секунд, и сервер (а с ним идущая запись) не должен в это время замирать. Пока новый список
+ * не готов, окно видит прежний. retry — заглянуть ещё раз к диску, который проснулся с опозданием.
+ */
+async function tickerRefreshRecent(retry = true) {
+  if (tk.refresh) { tk.refresh = 'again'; return; }
+  try {
+    do {
+      tk.refresh = 'running';
+      const onAwake = retry ? () => tickerRefreshRecent(false) : null;
+      retry = false;
+      const list = await ticker.recentVideos(recordDir(), config.tickerRecent || [], 6, onAwake);
+      if (list.join('|') !== tk.recent.join('|')) {
+        tk.recent = list;
+        broadcast(tickerInfo());
+      }
+    } while (tk.refresh === 'again');
+  } catch (e) {
+    log('ticker recent', e.stack || e);
+  } finally {
+    tk.refresh = '';
+  }
 }
 
 async function tickerChoose(file, remember) {
   if (tk.state === 'running') return warn('Дождитесь, пока закончится обработка видео.');
-  const ff = ffmpegInfo(false);
+  const my = ++tk.choice;
   tk.info = null;
   tk.output = null;
   tk.progress = 0;
-  if (!ff.ok) {
-    tk.state = 'error';
-    tk.message = 'Не найден FFmpeg — он нужен, чтобы добавить бегущую строку. Укажите его в настройках записи на компьютер.';
-    broadcast(tickerInfo());
-    return;
-  }
   tk.state = 'probing';
   tk.message = `Открываю «${path.basename(file)}»…`;
   broadcast(tickerInfo());
-  try {
-    tk.info = await ticker.probe(ff.path, file);
-    tk.state = 'idle';
-    tk.message = '';
-    if (remember) {
-      config.tickerRecent = [file, ...(config.tickerRecent || []).filter((x) => x !== file)].slice(0, 8);
-      saveConfig(config);
+  const ff = await ffmpegInfo(!ffInfo || !ffInfo.ok); // не нашёлся раньше — вдруг его уже установили
+  let info = null;
+  let message = '';
+  if (!ff.ok) {
+    message = 'Не найден FFmpeg — он нужен, чтобы добавить бегущую строку. Укажите его в настройках записи на компьютер.';
+  } else {
+    try {
+      info = await ticker.probe(ff.path, file);
+    } catch (e) {
+      message = `Не получилось открыть «${path.basename(file)}»: ${e.message}`;
     }
-  } catch (e) {
-    tk.state = 'error';
-    tk.message = `Не получилось открыть «${path.basename(file)}»: ${e.message}`;
+  }
+  if (my !== tk.choice) return; // пока этот файл открывался, выбрали другой
+  tk.info = info;
+  tk.state = info ? 'idle' : 'error';
+  tk.message = message;
+  if (info && remember) {
+    config.tickerRecent = [file, ...(config.tickerRecent || []).filter((x) => x !== file)].slice(0, 8);
+    saveConfig(config);
   }
   tickerRefreshRecent();
   broadcast(tickerInfo());
@@ -373,10 +390,11 @@ async function tickerRun(req, res) {
     return;
   }
   const fail = (text) => sendJsonRes(res, 409, { error: text });
-  if (tk.state === 'running') return fail('Видео уже обрабатывается.');
+  const ff = await ffmpegInfo(false);
+  // Отсюда и до state = 'running' ничего не ждём — иначе два запроса подряд запустили бы две обработки.
+  if (tk.state === 'running' || tk.job) return fail('Видео уже обрабатывается.');
   if (!tk.info || j.file !== tk.info.file) return fail('Сначала выберите видео.');
   if (pc.state !== 'idle') return fail('Сначала остановите запись на компьютер.');
-  const ff = ffmpegInfo(false);
   if (!ff.ok) return fail('Не найден FFmpeg.');
   const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(j.png || ''));
   const png = m ? Buffer.from(m[1], 'base64') : null;
@@ -405,6 +423,7 @@ async function tickerRun(req, res) {
   } catch (e) {
     return fail(`Не удалось сохранить картинку: ${e.message}`);
   }
+  const src = tk.info.file;
   const job = new ticker.TickerJob({ ff, info: tk.info, pngFile: TICKER_PNG, layout, passes, when, at: j.at, fallbackDir: recordDir(), log });
   const fits = job.timing.fits;
   const short = fits ? '' : ` Видео короче, чем нужно бегущей строке (${Math.ceil(job.timing.show)} с), — она пройдёт не целиком.`;
@@ -413,6 +432,7 @@ async function tickerRun(req, res) {
   tk.progress = 0;
   tk.output = null;
   tk.message = 'Добавляю бегущую строку…' + short;
+  broadcast(tickerInfo()); // сразу, а не после запуска FFmpeg: кнопка «Отменить» нужна с первой секунды
   job.on('progress', (p) => {
     tk.progress = p;
     const now = Date.now();
@@ -423,7 +443,9 @@ async function tickerRun(req, res) {
     tk.state = 'done';
     tk.progress = 1;
     tk.output = out;
-    tk.message = `Готово: «${path.basename(out)}» — рядом с исходным файлом.` + short;
+    const dir = path.dirname(out);
+    tk.message = `Готово: «${path.basename(out)}» — ` + (dir === path.dirname(src) ? 'рядом с исходным файлом.'
+      : `в папке «${dir}» (в папку исходного видео записывать нельзя).`) + short;
     log('ticker done', out);
     tickerRefreshRecent();
     broadcast(tickerInfo());
@@ -441,14 +463,15 @@ async function tickerRun(req, res) {
     tk.message = 'Отменено.';
     broadcast(tickerInfo());
   });
+  log('ticker start', src, when, `t0=${job.timing.t0.toFixed(2)} show=${job.timing.show.toFixed(2)}`);
   try {
     await job.start();
   } catch (e) {
     tk.job = null;
     tk.state = 'error';
-    tk.message = `Не удалось запустить FFmpeg: ${e.message}`;
+    tk.message = e.message;
+    log('ticker failed', e.message);
   }
-  log('ticker start', tk.info.file, when, `t0=${job.timing.t0.toFixed(2)} show=${job.timing.show.toFixed(2)}`);
   broadcast(tickerInfo());
   sendJsonRes(res, 200, { ok: true });
 }
@@ -713,6 +736,7 @@ async function handleCommand(client, msg) {
       openInExplorer([recordDir()]);
       break;
     case 'overlaySet':
+      if (!lastStatus) return warn('Телефон не подключён: надписи можно менять, когда он на связи.');
       if (!has(phone.FLAG_OVERLAY)) return warn('Обновите приложение на телефоне до версии 0.7, чтобы настраивать надписи с компьютера.');
       if (!msg.settings || typeof msg.settings !== 'object') return;
       link.sendData(phone.MSG_OVERLAY_SET, Buffer.from(JSON.stringify(msg.settings), 'utf8'));
@@ -738,7 +762,6 @@ async function handleCommand(client, msg) {
     }
     case 'tickerUse': {
       // Окно может выбрать только видео из списка, который составил сервер.
-      tickerRefreshRecent();
       const f = String(msg.file || '');
       if (tk.recent.includes(f)) await tickerChoose(f, false);
       break;
@@ -747,7 +770,7 @@ async function handleCommand(client, msg) {
       if (tk.job) tk.job.cancel();
       break;
     case 'tickerShow':
-      if (tk.output && fs.existsSync(tk.output)) openInExplorer([`/select,${tk.output}`]);
+      if (tk.output && await fs.promises.access(tk.output).then(() => true, () => false)) openInExplorer([`/select,${tk.output}`]);
       break;
     case 'showSaved':
       // Показываем только последний сохранённый файл — произвольные пути окно открывать не может.

@@ -20,7 +20,7 @@ const MSG = {
 };
 const WITH_DATA = new Set([MSG.OVERLAY_SET, MSG.OVERLAY_LOGO_SET, MSG.OVERLAY_FONT_SET]);
 
-const ff = findFfmpeg();
+let ff; // сведения о FFmpeg: без него проверки видео пропускаются
 const opened = { phones: [], clients: [] };
 
 function message(type, { flags = 0, payload = Buffer.alloc(0) } = {}) {
@@ -80,8 +80,8 @@ function waitFor(fn, ms = 5000, what = 'condition') {
   });
 }
 
-function openWs() {
-  const ws = new WebSocket(`ws://127.0.0.1:${HTTP_PORT}/ws`, { headers: { Origin: ORIGIN } });
+function openWs(port = HTTP_PORT) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { Origin: `http://127.0.0.1:${port}` } });
   ws.binaryType = 'arraybuffer';
   const c = { ws, json: [] };
   opened.clients.push(c);
@@ -107,27 +107,35 @@ const PNG_1PX = Buffer.from('89504E470D0A1A0A0000000D494844520000000100000001080
 
 let server, dataDir, videoDir, srcVideo;
 
+/** Запустить FFmpeg и дождаться конца. */
+const ffmpeg = (...args) => execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { windowsHide: true, maxBuffer: 1 << 24 });
+
+/** Запустить server.js и дождаться, когда он ответит. */
+async function startServer(port, env) {
+  const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js'), '--port', String(port), '--no-discovery'],
+    { env: { ...process.env, ...env }, stdio: 'ignore' });
+  for (let i = 0; i < 100; i++) {
+    const ok = await fetch(`http://127.0.0.1:${port}/api/ping`).then((r) => r.json()).catch(() => null);
+    if (ok && ok.app === 'vsd-monitor') return proc;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  proc.kill();
+  throw new Error('server did not start');
+}
+
 test.before(async () => {
+  ff = await findFfmpeg();
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsd-ov-'));
   videoDir = path.join(dataDir, 'Мои видео');
   fs.mkdirSync(videoDir);
   srcVideo = path.join(videoDir, 'Проба.mp4');
   if (ff.ok) {
     // 4 с, 320×240, со звуком — на этом видео проверяем бегущую строку.
-    execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x204060:s=320x240:r=25',
-      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '4', '-pix_fmt', 'yuv420p',
-      ...(ff.videoEncoder === 'libx264' ? ['-c:v', 'libx264', '-preset', 'ultrafast'] : []),
-      ...(ff.audioEncoder ? ['-c:a', ff.audioEncoder] : ['-an']), srcVideo], { windowsHide: true });
+    ffmpeg('-f', 'lavfi', '-i', 'color=c=0x204060:s=320x240:r=25', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+      '-t', '4', '-pix_fmt', 'yuv420p', ...(ff.videoEncoder === 'libx264' ? ['-c:v', 'libx264', '-preset', 'ultrafast'] : []),
+      ...(ff.audioEncoder ? ['-c:a', ff.audioEncoder] : ['-an']), srcVideo);
   }
-  server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js'), '--port', String(HTTP_PORT), '--no-discovery'], {
-    env: { ...process.env, VSD_DATA_DIR: dataDir, VSD_RECORD_DIR: path.join(dataDir, 'rec'), VSD_TEST_PICK: srcVideo }, stdio: 'ignore',
-  });
-  for (let i = 0; i < 100; i++) {
-    const ok = await fetch(`${ORIGIN}/api/ping`).then((r) => r.json()).catch(() => null);
-    if (ok && ok.app === 'vsd-monitor') return;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  throw new Error('server did not start');
+  server = await startServer(HTTP_PORT, { VSD_DATA_DIR: dataDir, VSD_RECORD_DIR: path.join(dataDir, 'rec'), VSD_TEST_PICK: srcVideo });
 });
 
 test.after(() => {
@@ -218,6 +226,11 @@ test('надписи: окно получает их с телефона и ме
   assert.equal(off.font.name, 'Мой шрифт');
   const cachedFont = await fetch(`${ORIGIN}/api/overlay/font`);
   assert.deepEqual(Buffer.from(await cachedFont.arrayBuffer()), fontBytes);
+
+  // Правка, отправленная уже после отключения: причина названа верно (дело не в версии приложения).
+  c.send({ cmd: 'overlaySet', settings: changed });
+  const lost = await waitFor(() => c.last('warning'), 3000, 'not connected warning');
+  assert.match(lost.text, /не подключён/);
   phone.close();
 });
 
@@ -237,42 +250,48 @@ test('старый телефон (без надписей): подписки н
   phone.close();
 });
 
-test('бегущая строка в готовое видео: выбор файла, FFmpeg, новый файл рядом', { skip: !ff.ok && 'FFmpeg не найден' }, async () => {
+const OWN = { 'X-VSD-Window': '1', Origin: ORIGIN }; // так запросы отправляет наше окно
+
+/** Запрос окна: добавить строку в видео. Картинка текста — красная полоса 60×10 (окно рисует её шрифтом). */
+function runTicker(file, headers = OWN) {
+  const strip = path.join(dataDir, 'strip.png');
+  if (!fs.existsSync(strip)) ffmpeg('-f', 'lavfi', '-i', 'color=c=red:s=60x10', '-frames:v', '1', strip);
+  return fetch(`${ORIGIN}/api/ticker/run`, { method: 'POST', headers, body: JSON.stringify({
+    file, when: 'start', at: 0, passes: 1, png: 'data:image/png;base64,' + fs.readFileSync(strip).toString('base64'),
+    // 160 пикс/с: строка въезжает в 0 с и уходит за 2,4 с; при 1 с её левый край на x = 320 − 160 = 160.
+    layout: { textTop: 200, bandTop: 190, bandH: 30, band: true, bandColor: '#000000', bandAlpha: 1, speed: 160, spacing: 200, stripW: 60, frameW: 320 },
+  }) });
+}
+
+const tickerChosen = (c) => waitFor(() => { const m = c.last('ticker'); return m && m.file && m.state === 'idle' ? m : null; }, 15000, 'probe');
+const tickerEnd = (c) => waitFor(() => { const m = c.last('ticker'); return m && (m.state === 'done' || m.state === 'error') ? m : null; }, 60000, 'ticker done');
+
+test('бегущая строка в готовое видео: выбор файла, FFmpeg, новый файл рядом', async (t) => {
+  if (!ff.ok) return t.skip('FFmpeg не найден');
   const c = openWs();
   await c.opened;
   // Без выбранного видео запуск не начинается.
-  const early = await fetch(`${ORIGIN}/api/ticker/run`, { method: 'POST', headers: { 'X-VSD-Window': '1', Origin: ORIGIN },
-    body: JSON.stringify({ file: srcVideo }) });
-  assert.equal(early.status, 409);
+  assert.equal((await runTicker(srcVideo)).status, 409);
 
   c.send({ cmd: 'tickerPick' });
-  const picked = await waitFor(() => { const m = c.last('ticker'); return m && m.file && m.state === 'idle' ? m : null; }, 15000, 'probe');
+  const picked = await tickerChosen(c);
   assert.equal(picked.file.width, 320);
   assert.equal(picked.file.height, 240);
   assert.ok(Math.abs(picked.file.duration - 4) < 0.2, `duration ${picked.file.duration}`);
 
-  // Картинка текста: красная полоса 60×10 (окно рисует её шрифтом; здесь — FFmpeg).
-  const strip = path.join(dataDir, 'strip.png');
-  execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=red:s=60x10', '-frames:v', '1', strip], { windowsHide: true });
-  const png = 'data:image/png;base64,' + fs.readFileSync(strip).toString('base64');
-  const body = {
-    file: picked.file.file, when: 'start', at: 0, passes: 1, png,
-    // 160 пикс/с: строка въезжает в 0 с и уходит за 2,4 с; при 1 с её левый край на x = 320 − 160 = 160.
-    layout: { textTop: 200, bandTop: 190, bandH: 30, band: true, bandColor: '#000000', bandAlpha: 1, speed: 160, spacing: 200, stripW: 60, frameW: 320 },
-  };
-  const noHeader = await fetch(`${ORIGIN}/api/ticker/run`, { method: 'POST', body: JSON.stringify(body) });
-  assert.equal(noHeader.status, 403);
-  const r = await fetch(`${ORIGIN}/api/ticker/run`, { method: 'POST', headers: { 'X-VSD-Window': '1', Origin: ORIGIN }, body: JSON.stringify(body) });
-  assert.equal(r.status, 200, await r.text());
-  const done = await waitFor(() => { const m = c.last('ticker'); return m && (m.state === 'done' || m.state === 'error') ? m : null; }, 60000, 'ticker done');
+  assert.equal((await runTicker(srcVideo, {})).status, 403);
+  // Два запроса сразу (двойной щелчок, второе окно) — обработка всё равно одна.
+  const answers = await Promise.all([runTicker(srcVideo), runTicker(srcVideo)]);
+  assert.deepEqual(answers.map((r) => r.status).sort(), [200, 409], (await Promise.all(answers.map((r) => r.text()))).join(' '));
+  const done = await tickerEnd(c);
   assert.equal(done.state, 'done', done.message);
   const out = path.join(videoDir, 'Проба (бегущая строка).mp4');
+  assert.match(done.message, /рядом с исходным файлом/);
   assert.ok(fs.existsSync(out), 'output next to the source');
   assert.ok(!fs.existsSync(out + '.part'));
 
   // Кадр в 1 с: под строкой полоса (чёрная), сама строка красная, выше — исходный цвет.
-  const px = execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-ss', '1', '-i', out, '-frames:v', '1',
-    '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { windowsHide: true, maxBuffer: 1 << 22 });
+  const px = ffmpeg('-ss', '1', '-i', out, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1');
   const at = (x, y) => { const i = (y * 320 + x) * 3; return [px[i], px[i + 1], px[i + 2]]; };
   const red = at(190, 205);
   assert.ok(red[0] > 180 && red[1] < 80 && red[2] < 80, `strip pixel ${red}`);
@@ -281,11 +300,102 @@ test('бегущая строка в готовое видео: выбор фа�
   const bg = at(20, 100);
   assert.ok(bg[2] > 70 && bg[0] < 60, `background pixel ${bg}`);
   // В 3 с строка уже ушла, полосы тоже нет.
-  const px3 = execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-ss', '3', '-i', out, '-frames:v', '1',
-    '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { windowsHide: true, maxBuffer: 1 << 22 });
+  const px3 = ffmpeg('-ss', '3', '-i', out, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1');
   const b3 = [px3[(195 * 320 + 20) * 3], px3[(195 * 320 + 20) * 3 + 1], px3[(195 * 320 + 20) * 3 + 2]];
   assert.ok(b3[2] > 70, `no band after the ticker: ${b3}`);
   c.ws.close();
+});
+
+test('папка видео закрыта для записи: результат — в папке записей, и окно называет её', async (t) => {
+  if (!ff.ok || process.platform !== 'win32') return t.skip('нужны Windows и FFmpeg');
+  const c = openWs();
+  await c.opened;
+  c.send({ cmd: 'tickerPick' });
+  await tickerChosen(c);
+  const icacls = (...args) => execFileSync('icacls', [videoDir, ...args], { windowsHide: true, stdio: 'ignore' });
+  icacls('/deny', '*S-1-1-0:(WD)');
+  try {
+    assert.equal((await runTicker(srcVideo)).status, 200);
+    const done = await tickerEnd(c);
+    assert.equal(done.state, 'done', done.message);
+    const rec = path.join(dataDir, 'rec');
+    assert.ok(done.message.includes(`в папке «${rec}»`), done.message);
+    assert.ok(fs.existsSync(path.join(rec, done.output)));
+  } finally {
+    icacls('/remove:d', '*S-1-1-0');
+  }
+  c.ws.close();
+});
+
+test('пока открывается одно видео, выбрали другое: остаётся последнее выбранное', async (t) => {
+  if (!ff.ok || process.platform !== 'win32') return t.skip('нужны Windows и FFmpeg');
+  // Вместо файла на медленном диске — именованный канал: FFmpeg ждёт из него данных, пока мы его не закроем.
+  const slow = `\\\\.\\pipe\\vsd-test-${process.pid}`;
+  const readers = [];
+  let opens = 0;
+  let released = false;
+  const disk = net.createServer((s) => {
+    opens++;
+    s.on('error', () => {});
+    if (released) s.destroy(); else readers.push(s);
+  });
+  await new Promise((resolve) => disk.listen(slow, resolve));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsd-slow-'));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ tickerRecent: [srcVideo] }));
+  const port = HTTP_PORT + 2;
+  const srv = await startServer(port, { VSD_DATA_DIR: dir, VSD_RECORD_DIR: path.join(dir, 'rec'), VSD_TEST_PICK: slow });
+  try {
+    const c = openWs(port);
+    await c.opened;
+    c.send({ cmd: 'tickerRecent' });
+    await waitFor(() => c.last('ticker').recent.length, 5000, 'recent list');
+    c.send({ cmd: 'tickerPick' });
+    await waitFor(() => readers.length, 15000, 'slow file is being read');
+    c.send({ cmd: 'tickerUse', file: srcVideo });
+    await tickerChosen(c);
+    // Первый файл «дочитался» (и не открылся) — на выбор это уже не влияет.
+    const before = opens;
+    released = true;
+    for (const s of readers) s.destroy();
+    await waitFor(() => opens > before, 15000, 'second attempt to read the slow file');
+    await new Promise((r) => setTimeout(r, 700));
+    const last = c.last('ticker');
+    assert.equal(last.state, 'idle', last.message);
+    assert.equal(last.file && last.file.file, srcVideo);
+    c.ws.close();
+  } finally {
+    srv.kill();
+    disk.close();
+    await new Promise((r) => setTimeout(r, 100));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('видео на выключенном сетевом диске в списке недавних не останавливает сервер', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsd-net-'));
+  const rec = path.join(dir, 'rec');
+  fs.mkdirSync(rec);
+  fs.writeFileSync(path.join(rec, 'Запись.mp4'), '');
+  // Адрес из диапазона для примеров: такого компьютера нет, Windows ищет его около 20 с (а потом какое-то время
+  // помнит, что не нашла, — поэтому адрес каждый раз другой).
+  const nobody = `\\\\192.0.2.${1 + Math.floor(Math.random() * 254)}`;
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ tickerRecent: [`${nobody}\\видео\\старое.mp4`] }));
+  const port = HTTP_PORT + 3;
+  const srv = await startServer(port, { VSD_DATA_DIR: dir, VSD_RECORD_DIR: rec });
+  try {
+    const c = openWs(port);
+    await c.opened;
+    c.send({ cmd: 'tickerRecent' });
+    await waitFor(() => c.last('ticker'), 5000, 'answer without waiting for the disk');
+    const ping = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(5000) });
+    assert.equal(ping.status, 200);
+    await waitFor(() => c.last('ticker').recent.some((r) => r.name === 'Запись.mp4'), 5000, 'other videos in the list');
+    c.ws.close();
+  } finally {
+    srv.kill();
+    await new Promise((r) => setTimeout(r, 100));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('остановка сервера перед удалением программы: POST /api/quit только от нашего окна', async () => {

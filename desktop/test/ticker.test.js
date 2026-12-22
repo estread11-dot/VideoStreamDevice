@@ -1,11 +1,13 @@
 'use strict';
-// Бегущая строка в готовое видео: расчёт времени, граф фильтров FFmpeg, имена файлов.
+// Бегущая строка в готовое видео: расчёт времени, граф фильтров FFmpeg, имена файлов, список недавних видео.
 const test = require('node:test');
 const assert = require('node:assert');
 const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
-const { timing, filterGraph, pngSize, outputPath } = require('../lib/ticker');
+const { execFileSync } = require('node:child_process');
+const { timing, filterGraph, pngSize, outputPath, recentVideos, probe, TickerJob } = require('../lib/ticker');
+const { findFfmpeg } = require('../lib/recorder');
 
 const layout = { speed: 100, spacing: 500, stripW: 300, frameW: 1000, textTop: 650, bandTop: 640, bandH: 60, band: true, bandColor: '#112233', bandAlpha: 0.5 };
 
@@ -56,19 +58,153 @@ test('размер PNG из заголовка, не-PNG отклоняется'
   assert.equal(pngSize(Buffer.alloc(3)), null);
 });
 
-test('имя результата: рядом с исходным, без перезаписи', () => {
+test('имя результата: рядом с исходным, без перезаписи', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsd-tk-'));
   try {
     const src = path.join(dir, 'Видео 1.mp4');
-    const first = outputPath(src, '.mp4', os.tmpdir());
+    const first = await outputPath(src, '.mp4', os.tmpdir());
     assert.equal(first, path.join(dir, 'Видео 1 (бегущая строка).mp4'));
     fs.writeFileSync(first, '');
-    assert.equal(outputPath(src, '.mp4', os.tmpdir()), path.join(dir, 'Видео 1 (бегущая строка 2).mp4'));
+    assert.equal(await outputPath(src, '.mp4', os.tmpdir()), path.join(dir, 'Видео 1 (бегущая строка 2).mp4'));
     // Недописанный файл (идёт обработка) тоже занимает имя.
     fs.writeFileSync(path.join(dir, 'Видео 1 (бегущая строка 2).mp4.part'), '');
-    assert.equal(outputPath(src, '.mp4', os.tmpdir()), path.join(dir, 'Видео 1 (бегущая строка 3).mp4'));
-    assert.equal(outputPath(src, '.mkv', os.tmpdir()), path.join(dir, 'Видео 1 (бегущая строка).mkv'));
+    assert.equal(await outputPath(src, '.mp4', os.tmpdir()), path.join(dir, 'Видео 1 (бегущая строка 3).mp4'));
+    assert.equal(await outputPath(src, '.mkv', os.tmpdir()), path.join(dir, 'Видео 1 (бегущая строка).mkv'));
+    assert.equal(fs.readdirSync(dir).length, 2, 'проверка папки не оставляет лишних файлов');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/** Запретить (или снова разрешить) создавать файлы в папке. */
+function protect(dir, on) {
+  if (process.platform === 'win32') {
+    execFileSync('icacls', on ? [dir, '/deny', '*S-1-1-0:(WD)'] : [dir, '/remove:d', '*S-1-1-0'], { windowsHide: true, stdio: 'ignore' });
+  } else {
+    fs.chmodSync(dir, on ? 0o555 : 0o755);
+  }
+}
+
+test('в папку видео записывать нельзя — результат попадает в запасную папку', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsd-tk-'));
+  const locked = path.join(dir, 'Только чтение');
+  const spare = path.join(dir, 'Записи', 'новая папка');
+  fs.mkdirSync(locked);
+  protect(locked, true);
+  try {
+    assert.equal(await outputPath(path.join(locked, 'Видео.mp4'), '.mp4', spare), path.join(spare, 'Видео (бегущая строка).mp4'));
+    assert.deepEqual(fs.readdirSync(spare), []);
+    // Некуда совсем — понятное сообщение, а не ошибка FFmpeg.
+    await assert.rejects(outputPath(path.join(locked, 'Видео.mp4'), '.mp4', locked), /Некуда сохранить результат/);
+  } finally {
+    protect(locked, false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('недавние видео: новые первыми, без повторов и недописанных записей', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsd-tk-'));
+  try {
+    const put = (name, age) => {
+      const f = path.join(dir, name);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, '');
+      fs.utimesSync(f, Date.now() / 1000 - age, Date.now() / 1000 - age);
+      return f;
+    };
+    const rec = path.join(dir, 'записи');
+    const a = put('записи/a.mp4', 30);
+    const b = put('записи/b.MKV', 10);
+    put('записи/VSD_2026-01-01.recording.mkv', 1);
+    put('записи/заметки.txt', 1);
+    const far = put('другая папка/c.mov', 20);
+    const same = process.platform === 'win32' ? a.toUpperCase() : a; // Windows не различает регистр букв в путях
+    assert.deepEqual(await recentVideos(rec, [far, same, path.join(dir, 'удалён.mp4'), null], 6), [b, far, same]);
+    assert.deepEqual(await recentVideos(rec, [far], 2), [b, far]);
+    assert.deepEqual(await recentVideos(path.join(dir, 'нет такой'), [], 6), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('недавние видео: молчащий диск не задерживает остальные, к нему не стучатся повторно', { skip: process.platform !== 'win32' && 'пути Windows' }, async () => {
+  const asked = [];
+  let wake; // «сетевой диск» Z: ответит, когда его включат
+  const disk = {
+    readdir: async () => [],
+    stat: (f) => {
+      asked.push(f);
+      return f.startsWith('Z:') ? new Promise((resolve) => { wake = () => resolve({ mtimeMs: 5 }); }) : Promise.resolve({ mtimeMs: 1 });
+    },
+  };
+  let awake = 0;
+  const chosen = ['Z:\\видео\\1.mp4', 'Z:\\видео\\2.mp4', 'z:\\видео\\3.mp4', 'C:\\видео\\4.mp4'];
+  const t0 = Date.now();
+  assert.deepEqual(await recentVideos('C:\\записи', chosen, 6, () => { awake++; }, disk), ['C:\\видео\\4.mp4']);
+  assert.ok(Date.now() - t0 >= 900, 'диску дают секунду на ответ');
+  assert.deepEqual(asked, ['Z:\\видео\\1.mp4', 'C:\\видео\\4.mp4'], 'молчащий диск спрашивают один раз');
+  // Пока он молчит, следующий список не ждёт его совсем.
+  asked.length = 0;
+  assert.deepEqual(await recentVideos('Z:\\записи', chosen, 6, null, disk), ['C:\\видео\\4.mp4']);
+  assert.deepEqual(asked, ['C:\\видео\\4.mp4']);
+  // Диск ответил — об этом сообщают, и он снова участвует.
+  assert.equal(awake, 0);
+  const again = wake;
+  again();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(awake, 1);
+  const list = recentVideos('C:\\записи', [chosen[0]], 6, null, disk);
+  while (wake === again) await new Promise((r) => setImmediate(r));
+  wake();
+  assert.deepEqual(await list, [chosen[0]]);
+});
+
+/** Задание для настоящего FFmpeg: видео 321×241 (1 с, без прореживания цвета) в отдельной папке. */
+async function withJob(t, options, check) {
+  const ff = await findFfmpeg();
+  if (!ff.ok) return t.skip('FFmpeg не найден');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsd-tk-'));
+  const make = (...args) => execFileSync(ff.path, ['-hide_banner', '-loglevel', 'error', ...args], { windowsHide: true });
+  try {
+    const src = path.join(dir, 'Видео.mkv');
+    const pngFile = path.join(dir, 'Строка.png');
+    make('-f', 'lavfi', '-i', 'testsrc=s=321x241:r=10', '-t', '1', '-c:v', 'ffv1', '-pix_fmt', 'yuv444p', src);
+    make('-f', 'lavfi', '-i', 'color=c=red:s=60x10', '-frames:v', '1', pngFile);
+    const logged = [];
+    const job = new TickerJob({
+      ff, info: await probe(ff.path, src), pngFile, passes: 1, when: 'start', at: 0, fallbackDir: dir, log: (what) => logged.push(what),
+      layout: { textTop: 200, bandTop: 190, bandH: 30, band: true, bandColor: '#000000', bandAlpha: 0.7, speed: 160, spacing: 200, stripW: 60, frameW: 321 },
+      ...options,
+    });
+    const end = new Promise((resolve) => { for (const e of ['done', 'error', 'cancelled']) job.on(e, (x) => resolve([e, x])); });
+    await check({ job, end, logged, files: () => fs.readdirSync(dir).sort(), ff });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('видео с нечётным размером кадра обрабатывается', (t) => withJob(t, {}, async ({ job, end, ff }) => {
+  await job.start();
+  const [what, out] = await end;
+  assert.equal(what, 'done', out);
+  const { width, height } = await probe(ff.path, out);
+  assert.deepEqual([width, height], [320, 240]);
+}));
+
+test('отмена раньше, чем запустился FFmpeg: он и не запускается', (t) => withJob(t, {}, async ({ job, end, logged, files }) => {
+  const started = job.start();
+  job.cancel();
+  await started;
+  assert.deepEqual(await end, ['cancelled', undefined]);
+  assert.deepEqual(logged, []);
+  assert.deepEqual(files(), ['Видео.mkv', 'Строка.png']);
+}));
+
+test('FFmpeg не ответил: понятная ошибка, и неудачный ответ не запоминается', async (t) => {
+  // Вместо FFmpeg — программа, которая не знает его параметров.
+  await withJob(t, { ff: { path: process.execPath } }, async ({ job, logged }) => {
+    await assert.rejects(job.start(), /FFmpeg не ответил/);
+    await assert.rejects(job.start(), /FFmpeg не ответил/);
+    assert.deepEqual(logged, []);
+  });
 });
