@@ -2,14 +2,18 @@ package com.example.videostreamdevice
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Где на кадре стоит подпись или логотип. */
@@ -62,12 +66,12 @@ data class TextStyle(
                 weight = o.optInt("weight", def.weight).coerceIn(100, 900),
                 italic = o.optBoolean("italic", def.italic),
                 caps = o.optBoolean("caps", def.caps),
-                spacing = o.optDouble("spacing", def.spacing.toDouble()).toFloat().coerceIn(-0.05f, 0.5f),
-                size = o.optDouble("size", def.size.toDouble()).toFloat().coerceIn(1f, 30f),
+                spacing = o.number("spacing", def.spacing, -0.05f, 0.5f),
+                size = o.number("size", def.size, 1f, 30f),
                 color = parseColor(o.optString("color"), def.color),
                 outline = o.optBoolean("outline", def.outline),
                 outlineColor = parseColor(o.optString("outlineColor"), def.outlineColor),
-                outlineWidth = o.optDouble("outlineWidth", def.outlineWidth.toDouble()).toFloat().coerceIn(1f, 40f),
+                outlineWidth = o.number("outlineWidth", def.outlineWidth, 1f, 40f),
                 shadow = o.optBoolean("shadow", def.shadow),
                 plate = o.optBoolean("plate", def.plate),
                 plateColor = parseColor(o.optString("plateColor"), def.plateColor),
@@ -96,7 +100,7 @@ data class CaptionSettings(
                 text = o.optString("text", d.text).take(MAX_TEXT),
                 style = TextStyle.fromJson(o.optJSONObject("style"), d.style),
                 anchor = Anchor.of(o.optString("anchor"), d.anchor),
-                opacity = o.optDouble("opacity", d.opacity.toDouble()).toFloat().coerceIn(0.1f, 1f),
+                opacity = o.number("opacity", d.opacity, 0.1f, 1f),
             )
         }
     }
@@ -120,9 +124,9 @@ data class LogoSettings(
             if (o == null) return d
             return LogoSettings(
                 enabled = o.optBoolean("enabled", d.enabled),
-                size = o.optDouble("size", d.size.toDouble()).toFloat().coerceIn(3f, 60f),
+                size = o.number("size", d.size, 3f, 60f),
                 anchor = Anchor.of(o.optString("anchor"), d.anchor),
-                opacity = o.optDouble("opacity", d.opacity.toDouble()).toFloat().coerceIn(0.1f, 1f),
+                opacity = o.number("opacity", d.opacity, 0.1f, 1f),
                 whiteToAlpha = o.optBoolean("whiteToAlpha", d.whiteToAlpha),
             )
         }
@@ -194,13 +198,18 @@ data class OverlaySettings(
                 caption = CaptionSettings.fromJson(o.optJSONObject("caption")),
                 logo = LogoSettings.fromJson(o.optJSONObject("logo")),
                 ticker = TickerSettings.fromJson(o.optJSONObject("ticker")),
-                margin = o.optDouble("margin", d.margin.toDouble()).toFloat().coerceIn(0f, 20f),
+                margin = o.number("margin", d.margin, 0f, 20f),
             )
         }
     }
 }
 
 const val MAX_TEXT = 300
+
+/** Число из настроек, присланных по сети, — в пределах [min]…[max]. «Не число» (NaN) пределы пропускают, а сохранить его нельзя. */
+fun cleanNumber(v: Double, def: Float, min: Float, max: Float): Float = (if (v.isNaN()) def else v.toFloat()).coerceIn(min, max)
+
+private fun JSONObject.number(key: String, def: Float, min: Float, max: Float) = cleanNumber(optDouble(key, def.toDouble()), def, min, max)
 
 fun colorStr(c: Int): String = String.format("#%08X", c)
 
@@ -229,8 +238,27 @@ fun parseColor(s: String?, def: Int): Int {
 }
 
 /**
+ * Прочитать файл, но не больше [limit] байт: видео на несколько гигабайт, выбранное по ошибке вместо шрифта,
+ * не должно занять всю память приложения.
+ */
+fun readAtMost(input: InputStream, limit: Int): ByteArray {
+    var buf = ByteArray(min(64 * 1024, limit))
+    var n = 0
+    while (n < limit) {
+        if (n == buf.size) buf = buf.copyOf(min(limit.toLong(), n * 2L).toInt())
+        val r = input.read(buf, n, buf.size - n)
+        if (r < 0) break
+        n += r
+    }
+    return if (n == buf.size) buf else buf.copyOf(n)
+}
+
+/**
  * Текущие настройки надписей — одни на всё приложение (экран камеры, экран настроек,
  * команды с компьютера). Хранятся в SharedPreferences, логотип и свой шрифт — файлами.
+ *
+ * Меняют их и экран телефона, и компьютер, каждый в своём потоке, поэтому запись — под замком. Под ним же
+ * экран и камера ждут init(), так что долгое (разбор картинки, запись файла) делается до него.
  */
 object OverlayStore {
     private const val TAG = "OverlayStore"
@@ -239,7 +267,11 @@ object OverlayStore {
     private const val KEY_FONT_NAME = "customFontName"
     /** Логотип хранится уменьшенным: не больше 1024 точек по большей стороне. */
     private const val LOGO_MAX_SIDE = 1024
-    private const val MAX_INPUT_BYTES = 30 * 1024 * 1024
+    /** Самый большой файл картинки или шрифта. */
+    const val MAX_INPUT_BYTES = 30 * 1024 * 1024
+    /** Окончание недописанных файлов. */
+    private const val TMP = ".tmp"
+    private const val NO_ROOM = "Не удалось сохранить файл: похоже, в памяти телефона нет места. Освободите место и попробуйте ещё раз."
 
     @Volatile var settings: OverlaySettings = OverlaySettings()
         private set
@@ -267,6 +299,8 @@ object OverlayStore {
             OverlaySettings()
         }
         customFontName = if (customFontFile(ctx).exists()) p.getString(KEY_FONT_NAME, null) ?: "свой шрифт" else null
+        // Приложение закрыли, пока сохранялась картинка или шрифт: недописанное больше не нужно.
+        overlayDir(ctx).listFiles { f -> f.name.endsWith(TMP) }?.forEach { it.delete() }
         loaded = true
         version++
     }
@@ -276,14 +310,16 @@ object OverlayStore {
 
     fun update(ctx: Context, s: OverlaySettings) {
         init(ctx)
-        settings = s
-        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY, s.toJson().toString()).apply()
-        changed()
+        val json = s.toJson().toString() // если настройки не записать, пусть останутся прежние
+        synchronized(this) {
+            settings = s
+            ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json).apply()
+            version++
+        }
+        notifyListeners()
     }
 
-    private fun changed() {
-        version++
+    private fun notifyListeners() {
         for (l in listeners) try { l() } catch (e: Exception) { Log.w(TAG, "listener", e) }
     }
 
@@ -292,10 +328,10 @@ object OverlayStore {
     fun customFontFile(ctx: Context) = File(overlayDir(ctx), "custom_font")
     fun hasLogo(ctx: Context) = logoFile(ctx).exists()
 
-    /** Видно ли на кадре хоть что-то. */
     /** Включена хоть одна надпись, пусть пока и без текста. */
     fun anyEnabled(): Boolean = settings.let { it.caption.enabled || it.logo.enabled || it.ticker.enabled }
 
+    /** Видно ли на кадре хоть что-то. */
     fun anyVisible(ctx: Context): Boolean {
         init(ctx)
         val s = settings
@@ -305,65 +341,90 @@ object OverlayStore {
     /** Новый логотип из файла картинки (PNG, JPEG, WebP, HEIF…). null — удалить. @return текст ошибки или null. */
     fun setLogo(ctx: Context, bytes: ByteArray?): String? {
         init(ctx)
-        if (bytes == null || bytes.isEmpty()) {
-            logoFile(ctx).delete()
+        var tmp: File? = null
+        if (bytes != null) {
+            if (bytes.size > MAX_INPUT_BYTES) return "Картинка слишком большая (больше 30 МБ). Выберите файл поменьше."
+            val pic = decodeLogo(bytes)
+                ?: return "Не удалось прочитать картинку. Подойдут PNG (лучше с прозрачным фоном), JPEG или WebP."
+            tmp = save(ctx) { pic.compress(Bitmap.CompressFormat.PNG, 100, it) } ?: return NO_ROOM
+        }
+        synchronized(this) {
+            if (!replace(logoFile(ctx), tmp)) return NO_ROOM
             logoRev++
-            changed()
-            return null
+            version++
         }
-        if (bytes.size > MAX_INPUT_BYTES) return "Картинка слишком большая (больше 30 МБ)."
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            return "Не удалось прочитать картинку. Подойдут PNG (лучше с прозрачным фоном), JPEG или WebP."
-        }
-        var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= LOGO_MAX_SIDE) sample *= 2
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            ?: return "Не удалось прочитать картинку."
-        val scale = LOGO_MAX_SIDE.toFloat() / max(bmp.width, bmp.height)
-        val out = if (scale < 1f) Bitmap.createScaledBitmap(bmp, max(1, (bmp.width * scale).roundToInt()),
-            max(1, (bmp.height * scale).roundToInt()), true) else bmp
-        val tmp = File(overlayDir(ctx), "logo.tmp")
-        FileOutputStream(tmp).use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        if (!tmp.renameTo(logoFile(ctx))) {
-            logoFile(ctx).delete()
-            tmp.renameTo(logoFile(ctx))
-        }
-        logoRev++
-        changed()
+        notifyListeners()
         return null
+    }
+
+    /**
+     * Картинка для логотипа, уменьшенная и «прямая»: фото с телефона хранится повёрнутым, с пометкой, как его
+     * повернуть. ImageDecoder пометку учитывает сам, BitmapFactory — нет.
+     */
+    private fun decodeLogo(bytes: ByteArray): Bitmap? = try {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { d, info, _ ->
+            d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            d.setOnPartialImageListener { true } // файл обрывается раньше времени — берём, что есть
+            val w = info.size.width
+            val h = info.size.height
+            val scale = LOGO_MAX_SIDE.toFloat() / max(w, h)
+            if (scale < 1f) d.setTargetSize(max(1, (w * scale).roundToInt()), max(1, (h * scale).roundToInt()))
+        }
+    } catch (e: IOException) {
+        Log.w(TAG, "logo", e)
+        null
     }
 
     /** Свой шрифт (TTF/OTF). null — удалить. @return текст ошибки или null. */
     fun setCustomFont(ctx: Context, bytes: ByteArray?, name: String?): String? {
         init(ctx)
-        val f = customFontFile(ctx)
-        if (bytes == null) {
-            f.delete()
-            customFontName = null
+        var tmp: File? = null
+        var clean: String? = null
+        if (bytes != null) {
+            if (bytes.size > MAX_INPUT_BYTES) return "Файл слишком большой (больше 30 МБ). Подойдут файлы шрифтов .ttf и .otf."
+            if (!FontCatalog.looksLikeFont(bytes)) return "Это не файл шрифта. Подойдут файлы .ttf и .otf."
+            tmp = save(ctx) { it.write(bytes); true } ?: return NO_ROOM
+            if (!FontCatalog.canLoad(tmp)) {
+                tmp.delete()
+                return "Телефон не смог открыть этот шрифт."
+            }
+            clean = (name ?: "свой шрифт").substringBeforeLast('.').take(40)
+        }
+        synchronized(this) {
+            if (!replace(customFontFile(ctx), tmp)) return NO_ROOM
+            customFontName = clean
+            if (clean != null) {
+                ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_FONT_NAME, clean).apply()
+            }
             FontCatalog.forgetCustom()
             fontRev++
-            changed()
-            return null
+            version++
         }
-        if (bytes.size > MAX_INPUT_BYTES) return "Файл шрифта слишком большой."
-        if (!FontCatalog.looksLikeFont(bytes)) return "Это не файл шрифта. Подойдут файлы .ttf и .otf."
-        val tmp = File(overlayDir(ctx), "font.tmp")
-        tmp.writeBytes(bytes)
-        if (!FontCatalog.canLoad(tmp)) {
-            tmp.delete()
-            return "Телефон не смог открыть этот шрифт."
-        }
-        f.delete()
-        tmp.renameTo(f)
-        val clean = (name ?: "свой шрифт").substringBeforeLast('.').take(40)
-        customFontName = clean
-        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_FONT_NAME, clean).apply()
-        FontCatalog.forgetCustom()
-        fontRev++
-        changed()
+        notifyListeners()
         return null
+    }
+
+    /** Записать новый файл рядом с остальными, под своим именем: два сохранения сразу не испортят друг друга. null — не вышло. */
+    private fun save(ctx: Context, write: (FileOutputStream) -> Boolean): File? {
+        var tmp: File? = null
+        try {
+            tmp = File.createTempFile("new", TMP, overlayDir(ctx))
+            if (FileOutputStream(tmp).use(write)) return tmp
+        } catch (e: IOException) {
+            Log.w(TAG, "save", e)
+        }
+        tmp?.delete()
+        return null
+    }
+
+    /** Поставить готовый файл [new] на место [f]; null — просто удалить [f]. */
+    private fun replace(f: File, new: File?): Boolean {
+        if (new == null) {
+            f.delete()
+            return true
+        }
+        if (new.renameTo(f) || (f.delete() && new.renameTo(f))) return true
+        new.delete()
+        return false
     }
 }
