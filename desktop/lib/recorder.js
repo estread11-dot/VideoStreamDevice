@@ -26,8 +26,9 @@ const { TsMuxer, splitAnnexB, NAL, TS_START } = require('./tsmux');
 const FPS = 30;
 const AUDIO_TOLERANCE_S = 0.03;   // меньше 30 мс расхождения не исправляем (дрожание сети)
 const MAX_SILENCE_S = 120;        // защита от гигантских вставок тишины
-const START_AUDIO_WAIT_MS = 1500; // столько ждём первый звук, прежде чем писать без звука
-const MAX_EARLY_AUDIO = 250;      // звук, пришедший раньше первого кадра (~10 с), держим до его прихода
+const START_AUDIO_WAIT_MS = 1500; // столько ждём первый звук, прежде чем писать вместо него тишину…
+const LATE_AUDIO_RATE = 48000;    // …с такой частотой: если микрофон и заработает позже, она у него почти наверняка такая
+const MAX_EARLY_AUDIO = 1000;     // звук, пришедший раньше первого кадра, держим до его прихода (40 с — больше и телефон не хранит)
 const AUDIO_LAG_S = 5;            // телефон шлёт звук раньше видео: отстал на столько — значит, его нет
 const AUDIO_KEEP_S = 4;           // тишиной заполняем не до самого видео: опоздавший звук ещё встанет на место
 const JUMP_MS = 1000;             // между соседними кадрами больше секунды — часть видео потеряна
@@ -393,12 +394,12 @@ class PcRecorder extends EventEmitter {
     this.frames = 0;
     this.dropped = 0;
     this.recentCaptures = []; // время съёмки кадров за последние ~2 с — для подсчёта частоты
-    this.lastFrameAt = 0;    // когда (по часам компьютера) записан последний кадр
+    this.lastFrameAt = 0;    // когда записан последний кадр (performance.now())
     // Пропуски видео, мс: сеть не успевала (телефон выбрасывал старое) и не было связи.
     this.lostMs = 0;
     this.gapMs = 0;
     this.afterBreak = false; // связь только что восстановилась: пропуск, если он будет, — из-за обрыва
-    this.lostWarnedAt = 0;
+    this.lostWarnedAt = -Infinity;
     // Способ 'jpeg'.
     this.lastSlot = -1;
     this.lastJpeg = null;
@@ -509,14 +510,14 @@ class PcRecorder extends EventEmitter {
     this.recentCaptures = []; // частоту кадров считаем заново
     if (this.afterBreak) { this.gapMs += ms; return; }
     this.lostMs += ms;
-    const now = Date.now();
+    const now = performance.now();
     if (now - this.lostWarnedAt < LOST_WARN_EVERY_MS) return;
     this.lostWarnedAt = now;
     this.emit('warning', `Wi‑Fi не успевает передавать видео: пропущено ${inWords(this.lostMs)}. Поднесите телефон ближе к роутеру или выберите 720p.`);
   }
 
   _noteCapture(ms) {
-    this.lastFrameAt = Date.now();
+    this.lastFrameAt = performance.now();
     this.recentCaptures.push(ms);
     while (this.recentCaptures.length > 2 && ms - this.recentCaptures[0] > 2000) this.recentCaptures.shift();
   }
@@ -705,9 +706,11 @@ class PcRecorder extends EventEmitter {
     if (this.state !== 'waiting') return;
     this.state = 'spawning';
     if (this.withAudio && !this.audioRate) {
-      this.withAudio = false;
-      this.pendingAudio = [];
-      this.emit('warning', 'Звук с телефона не пришёл — запись на компьютер идёт без звука.');
+      // Микрофон на телефоне занят или ещё не включился. Он может заработать и посреди записи, а добавить
+      // звуковую дорожку потом нельзя — заводим её сразу, пока с тишиной.
+      this.audioRate = LATE_AUDIO_RATE;
+      this.audioLost = true;
+      this.emit('warning', 'Звук с телефона не пришёл — запись на компьютер пока идёт без звука.');
     }
 
     let audioPort = 0;
@@ -801,7 +804,10 @@ class PcRecorder extends EventEmitter {
     const list = [];
     if (this.lostMs) list.push(`Wi‑Fi не успевал передавать видео: пропущено ${inWords(this.lostMs)}.`);
     if (this.gapMs) list.push(`Из-за обрыва связи пропущено ${inWords(this.gapMs)}.`);
-    if (this.muteMs) list.push(`Звук с телефона пропадал: без звука ${inWords(this.muteMs)}.`);
+    if (this.muteMs) {
+      list.push(this.heardUntil ? `Звук с телефона пропадал: без звука ${inWords(this.muteMs)}.`
+        : 'Звук с телефона так и не пришёл — видео сохранено без звука.');
+    }
     return list;
   }
 
@@ -847,7 +853,10 @@ class PcRecorder extends EventEmitter {
     this.state = 'done';
 
     if (!await fileSize(this.tmpPath)) {
-      return { ok: false, error: `Файл не записан. ${prev === 'failed' || code ? lastLines(this.stderr) : ''}`.trim() };
+      const there = await fs.promises.access(this.dir).then(() => true, () => false);
+      const error = there ? `Файл не записан. ${prev === 'failed' || code ? lastLines(this.stderr) : ''}`.trim()
+        : `Папка «${this.dir}» больше недоступна — возможно, диск отключили. Подключите его и запустите программу снова: она соберёт видео из того, что успело записаться.`;
+      return { ok: false, error };
     }
     const res = await finishFile(this.ff, this.job(), {
       log: this.log, freeBytes: this.freeBytes, onProgress: (part) => this.emit('progress', part),

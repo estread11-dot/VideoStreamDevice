@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  ff, hasEncoder, FL, MSG, FakePhone, startServer, tempDir, testStream, sleep, waitFor, look, decodeErrors,
+  ff, hasEncoder, FL, MSG, FakePhone, startServer, tempDir, testStream, sleep, waitFor, look, decodeErrors, silentSeconds,
 } = require('./fake-phone');
 
 const skip = ff.ok && hasEncoder('libx264') ? false : 'нужен FFmpeg с libx264';
@@ -65,14 +65,36 @@ describe('запись на компьютер', { skip, concurrency: true }, ()
     await w.stop();
   });
 
-  test('телефон уже записывает для другого компьютера: не вмешиваемся', async (t) => {
-    for (const flag of [FL.PC_RECORDING, FL.PC_STARTING]) {
-      const { phone, w } = await connected(t, { flags: flag });
+  test('телефон уже записывает для другого компьютера или ещё сохраняет своё видео: не вмешиваемся', async (t) => {
+    const busy = [
+      [FL.PC_RECORDING, /передаёт запись на другой компьютер/], [FL.PC_STARTING, /передаёт запись на другой компьютер/],
+      [FL.RECORDING | FL.SAVING, /ещё сохраняет своё видео/],
+    ];
+    await Promise.all(busy.map(async ([flags, why]) => {
+      const { phone, w } = await connected(t, { flags });
       w.send({ cmd: 'pcRecord', on: true });
-      await w.until(() => w.warnings().some((x) => /передаёт запись на другой компьютер/.test(x)), 3000, 'refusal');
+      await w.until(() => w.warnings().some((x) => why.test(x)), 3000, 'refusal');
       assert.deepEqual(phone.requests, []);
       assert.equal(w.pc().state, 'idle');
-    }
+    }));
+  });
+
+  test('микрофон на телефоне был занят и освободился посреди записи: звук в ней появляется', async (t) => {
+    const { phone, w } = await connected(t, { audio: false });
+    await w.record();
+    await w.until(() => w.warnings().some((x) => /пока идёт без звука/.test(x)), 5000, 'warning');
+    phone.skip(6000);
+    await w.until(() => w.pc().stats.seconds > 7, 5000, 'recorded seconds');
+    assert.equal(w.pc().stats.audio, false);
+    phone.audio = true;
+    phone.skip(2000);
+    await w.until(() => w.pc().stats.audio, 5000, 'sound');
+    const { lastSaved, message } = await w.stop();
+    const f = await look(lastSaved.file);
+    assert.ok(Math.abs(f.video - f.audio) < 0.2, `видео ${f.video} с, звук ${f.audio} с`);
+    const quiet = await silentSeconds(lastSaved.file);
+    assert.ok(quiet > 7 && f.audio - quiet > 1.8, `тишины ${quiet} с из ${f.audio}`);
+    assert.match(message, /^Звук с телефона пропадал: без звука \d+ с\.$/);
   });
 
   test('телефон не ответил, а потом «стоп» во время подготовки: запись не начинается, телефон остановлен', async (t) => {

@@ -183,6 +183,7 @@ class FakePhone {
     if (this.state === 'active') f |= FL.PC_RECORDING;
     if (this.state === 'starting') f |= FL.PC_STARTING;
     if (this.state !== 'idle' && !this.jpeg) f |= FL.PC_VIDEO;
+    if (this.state === 'active' && !this.audio) f &= ~FL.AUDIO; // микрофон разрешён, но занят
     return f;
   }
 
@@ -203,6 +204,7 @@ class FakePhone {
     if (this.sock) this._gone(this.sock); // одно подключение на компьютер: новое сменяет старое
     this.sock = s;
     this.greeted = this.kind === 'old';
+    this.receivedUs = null;  // что у него уже есть, компьютер пока не сообщил
     this.sentFlags = -1;
     this.budget = 0;
     if (this.info) this.control.push([MSG.INFO, Buffer.from(JSON.stringify(this.info))]);
@@ -302,14 +304,16 @@ class FakePhone {
     this.state = 'active';
     this.owner = this.sock;
     if (this.kind === 'old') { this._startCamera(); return; }
-    // Как RecordingQueue.attach(): досылаем всё после последнего полученного кадра, звук — с запасом в секунду.
+    // Как RecordingQueue.attach(): досылаем всё после последнего полученного кадра (-1 — с самого начала), звук —
+    // с запасом в секунду. Компьютер ничего не сообщил — продолжаем с ближайшего ключевого кадра.
     const from = this.receivedUs;
-    const last = from < 0 ? -1 : this.sentVideo.findLastIndex((v) => !(v.frameFlags & VIDEO.CONFIG) && v.ptsUs <= from);
-    const again = from < 0 ? [] : this.sentVideo.slice(last + 1).filter((v) => !(v.frameFlags & VIDEO.CONFIG));
-    this.videoQ = [...again, ...this.videoQ.filter((v) => !(v.frameFlags & VIDEO.CONFIG))];
+    const told = from !== null;
+    const last = told ? this.sentVideo.findLastIndex((v) => !(v.frameFlags & VIDEO.CONFIG) && v.ptsUs <= from) : -1;
+    const again = told ? this.sentVideo.slice(last + 1) : [];
+    this.videoQ = [...again, ...this.videoQ].filter((v) => !(v.frameFlags & VIDEO.CONFIG));
     if (last < 0) while (this.videoQ.length && !(this.videoQ[0].frameFlags & VIDEO.KEY)) this.videoQ.shift();
     this.videoQ.unshift(this._config());
-    if (from >= 0) this.audioQ = [...this.sentAudio.filter((a) => a.startUs > from - 1_000_000), ...this.audioQ];
+    if (told) this.audioQ = [...this.sentAudio.filter((a) => a.startUs > from - 1_000_000), ...this.audioQ];
     this.sentVideo = [];
     this.sentAudio = [];
   }
@@ -332,7 +336,6 @@ class FakePhone {
     this._clear();
     this.state = 'idle';
     this.filming = null;
-    this.receivedUs = -1;
   }
 
   // --- съёмка и отправка ---

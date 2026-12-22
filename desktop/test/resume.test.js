@@ -95,6 +95,26 @@ describe('обрыв связи во время записи', { skip, concurren
     assert.deepEqual(actions(phone), [1, 2, 2, 0]);
   });
 
+  test('связь пропала раньше, чем дошёл первый кадр: телефон досылает запись с самого начала', async (t) => {
+    const phone = await new FakePhone({ stream: h264, kind: 'new' }).listen();
+    const srv = await startServer();
+    t.after(async () => { phone.close(); await srv.stop(); });
+    const w = await srv.window();
+    await w.connect(phone);
+    phone.lose = 5; // в том числе параметры кодека
+    await w.record();
+    await waitFor(() => !phone.reachable, 2000);
+    await lineBreak(phone, w, 15000); // звука за это время накопится много, и придёт он раньше видео
+    await w.until(() => w.pc().stats.seconds > 15, 8000, 'everything received');
+    const { lastSaved, message } = await w.stop();
+    const f = await look(lastSaved.file);
+    assert.equal(f.frames, phone.captured.length);
+    assert.ok(Math.abs(f.video - f.audio) < 0.15, `видео ${f.video} с, звук ${f.audio} с`);
+    assert.equal(await silentSeconds(lastSaved.file), 0);
+    assert.equal(message, '');
+    assert.deepEqual(phone.commands.filter((c) => c.type === MSG.PC_RESUME).map((c) => c.value), [-1]);
+  });
+
   test('приложение на телефоне перезапустили, видео то же: запись продолжается в том же файле', async (t) => {
     const { phone, w } = await recording(t, { kind: 'new' });
     phone.reachable = false;

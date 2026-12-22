@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  ff, hasEncoder, FakePhone, startServer, tempDir, testStream, waitFor, look, decodeErrors,
+  ff, hasEncoder, FakePhone, startServer, tempDir, testStream, run, sleep, waitFor, look, decodeErrors,
 } = require('./fake-phone');
 
 const skip = ff.ok && hasEncoder('libx264') ? false : 'нужен FFmpeg с libx264';
@@ -30,6 +30,22 @@ async function recording(t, seconds, options) {
   phone.skip(seconds * 1000);
   await w.until(() => w.pc().stats && w.pc().stats.seconds > seconds, 10000, 'recorded seconds');
   return { phone, srv, w };
+}
+
+/** Сервер, который может один раз «уснуть»: sleep(ms) — и он столько ничего не делает, как при сне компьютера. */
+function sleepy() {
+  const dirs = tempDir();
+  const order = path.join(dirs.root, 'sleep');
+  const helper = path.join(dirs.root, 'sleep.js');
+  // Засыпает в ответе диска: после него Node.js сначала выполняет таймеры и лишь потом читает пришедшее по сети.
+  fs.writeFileSync(helper, `
+    let slept = false;
+    setInterval(() => require('fs').readFile(${JSON.stringify(order)}, 'utf8', (e, ms) => {
+      if (slept || !Number(ms)) return;
+      slept = true;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(ms));
+    }), 20).unref();`);
+  return { dirs, node: ['-r', helper], sleep: (ms) => fs.writeFileSync(order, String(ms)) };
 }
 
 describe('запись не пропадает', { skip, concurrency: true }, () => {
@@ -60,6 +76,56 @@ describe('запись не пропадает', { skip, concurrency: true }, ()
     assert.deepEqual([f.frames, f.rotation, f.colours], [was.frames, 270, PHONE_COLOURS]);
     assert.equal(await decodeErrors(report.file), '');
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(next.dirs.data, 'recording.json'), 'utf8')), []);
+  });
+
+  test('диск с прерванной записью отключён: она соберётся, когда его подключат', async (t) => {
+    const dirs = tempDir();
+    const disk = path.join(dirs.root, 'Съёмный диск');
+    const mkv = path.join(disk, 'VSD_2026-01-02_03-04-05.recording.mkv');
+    const list = path.join(dirs.data, 'recording.json');
+    fs.mkdirSync(dirs.data);
+    fs.writeFileSync(list, JSON.stringify([{ mkv }]));
+    const srv = await startServer({ dirs });
+    await waitFor(() => /ffmpeg \S+ /.test(srv.log()), 10000, 'ffmpeg');
+    for (let ping; !ping || ping.recording !== 'idle';) { await sleep(50); ping = await srv.ping(); }
+    await srv.stop({ keep: true });
+    assert.deepEqual(JSON.parse(fs.readFileSync(list, 'utf8')), [{ mkv }], 'запись не забыта');
+
+    fs.mkdirSync(disk);
+    await run(ff.path, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30', '-t', '2', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', mkv]);
+    const next = await startServer({ dirs });
+    t.after(() => next.stop());
+    const w = await next.window();
+    const [report] = await w.until(() => (w.pc().reports.length ? w.pc().reports : null), 15000, 'recovered');
+    assert.equal(report.file, mkv.replace('.recording.mkv', '.mp4'));
+    assert.deepEqual(fs.readdirSync(disk), [path.basename(report.file)]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(list, 'utf8')), []);
+  });
+
+  test('компьютер спал дольше, чем телефон его ждёт: запись сохраняется, съёмка сама не возобновляется', async (t) => {
+    const { sleep: fallAsleep, ...options } = sleepy();
+    const { w, phone } = await recording(t, 2, { ...options, times: { pcSlept: 1200, silence: 60000 } });
+    fallAsleep(2500);
+    const { lastSaved, message, reports } = await w.saved();
+    assert.match(message, /^Компьютер уснул во время записи/);
+    assert.deepEqual([reports[0].reason, reports[0].file], ['slept', lastSaved.file]);
+    assert.ok((await look(lastSaved.file)).video > 2);
+    await waitFor(() => phone.state === 'idle', 2000, 'phone stopped');
+  });
+
+  test('сервер ненадолго замер, а телефон тем временем передавал: запись продолжается, ничего не потеряно', async (t) => {
+    const { sleep: fallAsleep, ...options } = sleepy();
+    const { w, phone } = await recording(t, 2, { ...options, times: { pcPhoneGone: 2500, pcNoVideo: 2500, silence: 2500 } });
+    const { frames } = w.pc().stats;
+    fallAsleep(3500);
+    await sleep(3500);
+    await w.until(() => w.pc().stats.frames > frames + 120, 5000, 'recording goes on');
+    assert.equal(w.pc().state, 'recording');
+    assert.ok(!w.json.some((m) => m.type === 'state' && m.state === 'reconnecting'), 'связь не разрывали');
+    assert.deepEqual(w.warnings().filter((x) => /не приходит/.test(x)), []);
+    const { lastSaved, message } = await w.stop();
+    assert.equal(message, '');
+    assert.equal((await look(lastSaved.file)).frames, phone.captured.length);
   });
 
   test('программу закрывают во время записи: она дописывает файл и только потом завершается', async (t) => {

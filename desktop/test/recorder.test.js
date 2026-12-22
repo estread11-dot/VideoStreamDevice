@@ -94,6 +94,25 @@ describe('файл записи', { skip, concurrency: true }, () => {
     assert.match(res.warning, /без звука 57 с\./);
   });
 
+  test('звука нет с самого начала: дорожка в файле всё равно есть, и опоздавший звук в неё попадает', async () => {
+    const late = recorder();
+    const never = recorder();
+    for (const r of [late, never]) { r.config(streams.h264); r.video(streams.h264, 0, 3); }
+    await waitFor(() => late.rec.proc && never.rec.proc, 5000, 'ffmpeg'); // первый звук ждали и не дождались
+    assert.equal(late.rec.stats().audio, false);
+    late.both(streams.h264, 3, 7);
+    assert.equal(late.rec.stats().audio, true);
+    never.video(streams.h264, 3, 7);
+    const [a, b] = await Promise.all([late.rec.stop(), never.rec.stop()]);
+    for (const [res, silence, text] of [[a, 3, /^Звук с телефона пропадал: без звука 3 с\.$/], [b, 7, /^Звук с телефона так и не пришёл — видео сохранено без звука\.$/]]) {
+      const f = await look(res.file);
+      assert.ok(Math.abs(f.video - 7) < 0.1 && Math.abs(f.audio - 7) < 0.1, `видео ${f.video} с, звук ${f.audio} с`);
+      assert.ok(Math.abs(await silentSeconds(res.file) - silence) < 0.1);
+      assert.match(res.warning, text);
+    }
+    for (const r of [late, never]) assert.deepEqual(r.events.warning, ['Звук с телефона не пришёл — запись на компьютер пока идёт без звука.']);
+  });
+
   test('телефон выбрасывал видео, потому что сеть не успевала: время не сдвигается, о пропуске сказано', async () => {
     const r = recorder();
     r.config(streams.h264);
