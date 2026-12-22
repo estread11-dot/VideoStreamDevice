@@ -476,6 +476,11 @@ async function tickerRun(req, res) {
   sendJsonRes(res, 200, { ok: true });
 }
 
+/** Показать готовое видео в папке, если его ещё не переместили. */
+async function tickerShow(file) {
+  if (file && await fs.promises.access(file).then(() => true, () => false)) openInExplorer([`/select,${file}`]);
+}
+
 /** Завершить сервер: дописать запись на компьютер, отменить обработку видео, отпустить телефон. */
 async function quitServer() {
   log('quit requested');
@@ -769,11 +774,9 @@ async function handleCommand(client, msg) {
     case 'tickerCancel':
       if (tk.job) tk.job.cancel();
       break;
-    case 'tickerShow': {
-      const out = tk.output;
-      if (out && await fs.promises.access(out).then(() => true, () => false)) openInExplorer([`/select,${out}`]);
+    case 'tickerShow':
+      await tickerShow(tk.output);
       break;
-    }
     case 'showSaved':
       // Показываем только последний сохранённый файл — произвольные пути окно открывать не может.
       if (pc.lastSaved && fs.existsSync(pc.lastSaved.file)) openInExplorer([`/select,${pc.lastSaved.file}`]);
