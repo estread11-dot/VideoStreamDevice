@@ -759,6 +759,9 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             }
             videoEncoder = enc
             bitrateScale = 1f
+            // Пока кодировщик запускался, камера ушла вперёд. Начинаем со следующего, свежего кадра: иначе видео
+            // открывалось бы на мгновение застывшей картинкой.
+            return
         }
         adaptBitrate(enc)
         enc.encode(image, ptsUs)
