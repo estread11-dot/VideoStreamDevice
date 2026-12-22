@@ -97,7 +97,8 @@ test('программа запуска', { skip, concurrency: true, timeout: 90
       const [server, ...others] = started(port);
       assert.deepEqual(others, [], 'второй запуск не поднимает второй сервер');
       assert.deepEqual(server.args, ['--exit-when-idle', '--port', String(port)]);
-      assert.equal(server.launcher.toLowerCase(), exe.toLowerCase());
+      const [given, real] = [server.launcher, exe].map((file) => fs.realpathSync.native(file)); // путь бывает и коротким: RUNNER~1
+      assert.equal(given, real);
       if (server.videos !== undefined) assert.ok(path.isAbsolute(server.videos));
       assert.equal((await launch(port, ['--stop', '--quiet'])).code, 0);
       await assert.rejects(fetch(`http://127.0.0.1:${port}/api/ping`), 'сервер завершился');
