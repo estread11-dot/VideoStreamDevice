@@ -1,5 +1,5 @@
 'use strict';
-// Сервер и посторонние: странные запросы, чужие страницы, внезапно оборванные соединения.
+// Сервер и посторонние: странные запросы, чужие страницы, внезапно оборванные соединения, завершение без окон.
 // Запуск: node --test test/http.test.js
 
 const { before, after, describe, test } = require('node:test');
@@ -86,5 +86,29 @@ describe('запросы к серверу', () => {
     socket.end();
     let ping;
     await waitFor(() => { srv.ping().then((p) => { ping = p; }); return ping && ping.windows === 0; }, 3000, 'window gone');
+  });
+});
+
+describe('завершение без окон', { concurrency: true }, () => {
+  const idle = (times) => startServer({ args: ['--exit-when-idle'], times });
+
+  test('окно так и не открылось', async (t) => {
+    const srv = await idle({ firstWindow: 300 });
+    t.after(() => srv.stop());
+    assert.equal(await srv.exited, 0);
+  });
+
+  test('программу запустили снова, когда сервер собирался завершиться: окно успевает открыться', async (t) => {
+    const srv = await idle({ exitIdle: 2000, firstWindow: 60000 });
+    t.after(() => srv.stop());
+    const w = await srv.window();
+    w.ws.close();
+    await sleep(500);
+    assert.ok(await srv.ping()); // программа запуска спрашивает, работает ли сервер, и открывает окно
+    await sleep(2000);           // Windows открывает его не мгновенно
+    const again = await srv.window();
+    assert.equal(again.last('hello').version, '1.4.0');
+    again.ws.close();
+    assert.equal(await srv.exited, 0, 'без окон сервер завершается');
   });
 });

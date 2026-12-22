@@ -38,6 +38,7 @@ const FASTSTART_STUCK_MS = 10 * 60000; // …и когда в конце пер�
 /** Оглавление в начало файла переносим только у небольших записей: на большой это долго, а пользы на компьютере нет. */
 const FASTSTART_MAX_BYTES = 1e9;
 const DISK_RESERVE_BYTES = 50e6;  // запас при сборке MP4
+const NOTHING_BYTES = 64 * 1024;  // в прерванной записи меньше этого и видео не видно — сохранять нечего
 const VIDEO_KEY = 1;
 const VIDEO_CONFIG = 2;
 const VIDEO_HEVC = 4;
@@ -311,6 +312,10 @@ async function recoverFile(ff, job, opts = {}) {
   const size = await fileSize(job.mkv);
   if (!size) { await fs.promises.rm(job.mkv, { force: true }).catch(() => {}); return null; }
   if (await inUse(job.mkv)) { log('recovery: still in use', job.mkv); return null; }
+  if (size < NOTHING_BYTES && !(await describeFile(ff, job.mkv)).codec) { // записалось только начало заголовка
+    await patiently(() => fs.promises.unlink(job.mkv));
+    return null;
+  }
   let mp4 = job.mkv.replace(/\.recording\.mkv$/, '.mp4');
   if (await fileSize(mp4)) {
     // MP4 с этим именем уже есть. Целый и такой же по размеру — собран, просто не удалился .mkv;

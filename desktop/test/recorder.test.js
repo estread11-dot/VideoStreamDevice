@@ -277,4 +277,16 @@ describe('прерванная запись', { skip, concurrency: true }, () =>
     assert.equal(await recoverFile(ff, job), null);
     assert.deepEqual(names(), [], 'пустой файл убран');
   });
+
+  test('в файле почти ничего нет — убираем; большой и непонятный — оставляем человеку', async () => {
+    const { job, names } = await interrupted();
+    const whole = fs.readFileSync(job.mkv);
+    fs.writeFileSync(job.mkv, whole.subarray(0, 60)); // программу выключили в первое мгновение
+    assert.equal(await recoverFile(ff, job), null);
+    assert.deepEqual(names(), []);
+    fs.writeFileSync(job.mkv, Buffer.alloc(300_000, 'не видео'));
+    const res = await recoverFile(ff, job);
+    assert.match(res.note, /Не удалось собрать MP4/);
+    assert.deepEqual(names(), ['VSD_2026-01-02_03-04-05.mkv']);
+  });
 });
