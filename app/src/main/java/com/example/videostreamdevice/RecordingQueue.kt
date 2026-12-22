@@ -67,15 +67,16 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
     @get:Synchronized val isOpen: Boolean get() = opened
 
     /**
-     * Дальше куски получает [newOwner]. [receivedUs] — время последнего кадра, который у него уже есть
-     * (-1 — неизвестно: программа на компьютере старая или запись только начинается).
+     * Дальше куски получает [newOwner]. [receivedUs] — время последнего кадра, который у него уже есть:
+     * -1 — ни одного (связь пропала в самом начале), [NOT_TOLD] — не сообщил, программа на компьютере старая.
      * @return false — продолжить можно только с нового ключевого кадра, его надо запросить.
      */
-    @Synchronized fun attach(newOwner: Any, receivedUs: Long = -1): Boolean {
+    @Synchronized fun attach(newOwner: Any, receivedUs: Long = NOT_TOLD): Boolean {
         owner = newOwner
-        val last = if (receivedUs < 0) -1 else sentVideo.indexOfLast { !it.isConfig && it.ptsUs <= receivedUs }
+        val told = receivedUs != NOT_TOLD
+        val last = if (!told) -1 else sentVideo.indexOfLast { !it.isConfig && it.ptsUs <= receivedUs }
         val again = when {
-            receivedUs < 0 -> emptyList()
+            !told -> emptyList()
             last >= 0 -> sentVideo.drop(last + 1) // продолжаем ровно с места обрыва
             else -> sentVideo.toList()
         }
@@ -84,7 +85,7 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
         if (last < 0 && video.isEmpty()) needKey = true
         config?.let { video.addFirst(it); videoBytes += it.data.size }
         // Немного звука с запасом: лишнее компьютер обрежет по времени.
-        if (receivedUs >= 0) {
+        if (told) {
             for (a in sentAudio.asReversed()) if (a.captureTimeUs > receivedUs - 1_000_000) audio.addFirst(a)
         }
         sentAudio.clear(); sentVideo.clear(); sentBytes = 0
@@ -142,6 +143,8 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
     }
 
     companion object {
+        /** Компьютер не сообщил, что у него уже есть. */
+        const val NOT_TOLD = Long.MIN_VALUE
         /** ~20 с Full HD в H.264 и ~30 с в H.265. */
         const val MAX_VIDEO_BYTES = 24L * 1024 * 1024
         /** 40 с звука кусками по 40 мс. */

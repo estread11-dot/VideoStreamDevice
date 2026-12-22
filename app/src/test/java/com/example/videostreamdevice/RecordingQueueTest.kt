@@ -54,6 +54,21 @@ class RecordingQueueTest {
         assertEquals(listOf(-1) + (36..400), q.drain(pcAgain))
     }
 
+    @Test fun linkLostBeforeTheFirstFrameSendsTheRecordingFromTheStart() {
+        val q = RecordingQueue()
+        fun a(n: Int) = RecordingQueue.Audio(n * 40_000L, 48000, ByteArray(10))
+        q.open(); q.attach(pc)
+        q.video(config)
+        for (i in 0..20) { q.video(frame(i)); q.offerAudio(a(i)) }
+        assertEquals(22, q.drain(pc).size) // отправили, но всё застряло в сети
+        repeat(21) { q.pollAudio(pc) }
+        q.detach()
+        for (i in 21..40) q.video(frame(i))
+        q.attach(pcAgain, -1) // «у меня нет ни одного кадра»
+        assertEquals(listOf(-1) + (0..40), q.drain(pcAgain))
+        assertEquals(21, generateSequence { q.pollAudio(pcAgain) }.count())
+    }
+
     @Test fun oldComputerGetsKeyFrameAfterTheGap() {
         val q = RecordingQueue()
         q.open(); q.attach(pc)

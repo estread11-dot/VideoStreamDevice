@@ -306,8 +306,8 @@ class StreamServer(
             private set
         @Volatile var overlayDemo = false
             private set
-        /** Время последнего кадра записи, который уже есть у этого компьютера (MSG_PC_RESUME); -1 — не сообщил. */
-        @Volatile var receivedUs = -1L
+        /** Время последнего кадра записи, который уже есть у этого компьютера (MSG_PC_RESUME). */
+        @Volatile var receivedUs = RecordingQueue.NOT_TOLD
             private set
         private val inFlight = AtomicInteger(0)
         @Volatile private var lastLatencyMs = -1
