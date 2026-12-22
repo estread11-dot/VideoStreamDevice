@@ -1,0 +1,53 @@
+name: Сборка и проверка
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Приложение для Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      # Только проверка. APK для скачивания собирается и подписывается не здесь: ключа подписи в репозитории нет.
+      - name: Тесты, Lint и сборка
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --console=plain
+      - name: Отчёты об ошибках
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-reports
+          path: app/build/reports
+
+  windows:
+    name: Программа для Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: FFmpeg (нужен тестам записи)
+        run: choco install ffmpeg --no-progress -y
+      - name: Тесты
+        run: npm test
+        working-directory: desktop
+      - name: Программа запуска
+        run: powershell -ExecutionPolicy Bypass -File installer\build.ps1 -SkipSetup
