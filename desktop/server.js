@@ -769,9 +769,11 @@ async function handleCommand(client, msg) {
     case 'tickerCancel':
       if (tk.job) tk.job.cancel();
       break;
-    case 'tickerShow':
-      if (tk.output && await fs.promises.access(tk.output).then(() => true, () => false)) openInExplorer([`/select,${tk.output}`]);
+    case 'tickerShow': {
+      const out = tk.output;
+      if (out && await fs.promises.access(out).then(() => true, () => false)) openInExplorer([`/select,${out}`]);
       break;
+    }
     case 'showSaved':
       // Показываем только последний сохранённый файл — произвольные пути окно открывать не может.
       if (pc.lastSaved && fs.existsSync(pc.lastSaved.file)) openInExplorer([`/select,${pc.lastSaved.file}`]);
