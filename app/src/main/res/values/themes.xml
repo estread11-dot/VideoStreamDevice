@@ -2,6 +2,7 @@
 <resources>
     <style name="Theme.VideoStreamDevice" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">@android:color/white</item>
         <item name="android:windowBackground">@android:color/black</item>
     </style>
 </resources>

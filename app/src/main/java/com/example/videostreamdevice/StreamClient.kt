@@ -11,6 +11,7 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
@@ -54,6 +55,8 @@ class StreamClient(private val host: String, private val port: Int, private val 
     private var wasConnected = false
     /** По адресу отвечает что-то другое (роутер, компьютер…). */
     private var foreign = false
+    /** Такого имени в сети нет (опечатка в адресе). */
+    private var unknownHost = false
 
     /** Команда телефону (MSG_TORCH, MSG_PHONE_RECORD …). Сеть — не в главном потоке. */
     fun sendCommand(type: Int, value: Long) {
@@ -80,6 +83,7 @@ class StreamClient(private val host: String, private val port: Int, private val 
     private fun loop() {
         while (running) {
             cb.onState(if (attempt == 0) State.CONNECTING else State.RECONNECTING, describeAttempt())
+            unknownHost = false
             try {
                 val s = Socket()
                 socket = s
@@ -88,6 +92,7 @@ class StreamClient(private val host: String, private val port: Int, private val 
                 s.soTimeout = Protocol.READ_TIMEOUT_MS
                 runSession(s)
             } catch (e: Exception) {
+                unknownHost = e is UnknownHostException
                 Log.i(TAG, "session ended: ${e.message}")
             } finally {
                 try { socket?.close() } catch (_: Exception) {}
@@ -104,6 +109,7 @@ class StreamClient(private val host: String, private val port: Int, private val 
 
     private fun describeAttempt(): String = when {
         foreign -> "По адресу $host отвечает не приложение-камера. Проверьте адрес на экране телефона (попытка $attempt)…"
+        unknownHost -> "Адрес «$host» не найден. Проверьте, как он написан на экране телефона (попытка $attempt)…"
         attempt == 0 -> "Подключение к $host…"
         wasConnected -> "Нет связи с телефоном. Переподключение (попытка $attempt)…"
         attempt < 3 -> "Телефон $host пока не отвечает (попытка $attempt)…"

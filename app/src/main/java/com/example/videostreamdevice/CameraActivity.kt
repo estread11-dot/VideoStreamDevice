@@ -20,6 +20,7 @@ import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
 import android.os.HandlerThread
 import java.util.concurrent.Executor
+import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.suspendCancellableCoroutine
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
@@ -1615,6 +1616,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         }
         val refusal = when {
             torchTestJob != null -> "Идёт проверка подсветки — подождите полминуты."
+            pcState == PcState.SUSPENDED ->
+                "Телефон ещё ждёт компьютер, с которым пропала связь во время записи (не дольше 30 с)."
             pcState != PcState.IDLE -> "Идёт запись на компьютер. Остановите её в программе на компьютере."
             videoCapture == null || !cameraOpen -> "Камера ещё не готова."
             else -> null
@@ -1952,17 +1955,24 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
 
     // ---------------- Состояние на экране ----------------
 
+    /** На узком экране длинное слово переносилось бы посередине («Останови-ть») — тогда короткая подпись. */
+    private fun MaterialButton.label(full: Int, short: Int) {
+        val text = getString(full)
+        val room = width - compoundPaddingLeft - compoundPaddingRight
+        this.text = if (width == 0 || text.split(' ').all { paint.measureText(it) <= room }) text else getString(short)
+    }
+
     private fun refreshUi() {
         val pcActive = pcState == PcState.ACTIVE || pcState == PcState.STARTING
         val rec = binding.btnRecord
         when {
-            pcActive -> { rec.text = getString(R.string.recording_on_pc); rec.isEnabled = false }
-            pcState == PcState.SUSPENDED -> { rec.text = getString(R.string.record_stop); rec.isEnabled = true }
-            recStopping -> { rec.text = getString(R.string.record_saving); rec.isEnabled = false }
+            pcActive -> { rec.label(R.string.recording_on_pc, R.string.recording_on_pc_short); rec.isEnabled = false }
+            pcState == PcState.SUSPENDED -> { rec.label(R.string.record_stop, R.string.record_stop_short); rec.isEnabled = true }
+            recStopping -> { rec.label(R.string.record_saving, R.string.record_saving_short); rec.isEnabled = false }
             phoneRecPending -> { rec.text = getString(R.string.record_starting); rec.isEnabled = true }
-            isRecording -> { rec.text = getString(R.string.record_stop); rec.isEnabled = true }
+            isRecording -> { rec.label(R.string.record_stop, R.string.record_stop_short); rec.isEnabled = true }
             else -> {
-                rec.text = getString(R.string.record_start)
+                rec.label(R.string.record_start, R.string.record_start_short)
                 rec.isEnabled = cameraOpen && videoCapture != null && !binding.permissionPanel.isVisible
             }
         }

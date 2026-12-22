@@ -486,7 +486,12 @@ class MonitorActivity : AppCompatActivity() {
             if (st != null && st.rttMs >= 0) sb.append("  •  задержка ≈ ${st.rttMs} мс")
             if (hasFrame) sb.append(if (frameLandscape) "  •  кадр горизонтальный" else "  •  кадр вертикальный")
             if (st != null) {
-                sb.append(if (recording) "  •  идёт запись" else if (pcRecording) "  •  запись на компьютер" else "  •  запись не идёт")
+                sb.append(when {
+                    saving -> "  •  видео сохраняется"
+                    recording -> "  •  идёт запись"
+                    pcRecording -> "  •  запись на компьютер"
+                    else -> "  •  запись не идёт"
+                })
                 if (flags and Protocol.FLAG_AUDIO == 0) sb.append(" (без звука)")
                 if (flags and Protocol.FLAG_FALLBACK != 0) sb.append("  •  резервный режим камеры")
             }

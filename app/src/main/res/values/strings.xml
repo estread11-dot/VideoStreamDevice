@@ -7,12 +7,16 @@
     <string name="mode_monitor_hint">Показывает изображение с телефона на весь экран</string>
     <string name="main_network_hint">Оба устройства должны быть в одной сети Wi-Fi (интернет не нужен). Можно включить точку доступа на телефоне и подключить к ней планшет.</string>
     <string name="record_start">Начать запись</string>
+    <string name="record_start_short">Запись</string>
     <string name="record_stop">Остановить запись</string>
+    <string name="record_stop_short">Стоп</string>
     <string name="record_starting">Запуск…</string>
     <string name="record_saving">Сохранение…</string>
+    <string name="record_saving_short">Ждите…</string>
     <string name="zoom">Увеличение</string>
     <string name="updates">Новые версии на GitHub</string>
     <string name="recording_on_pc">Идёт запись на компьютер</string>
+    <string name="recording_on_pc_short">На ПК</string>
     <string name="torch">Подсветка</string>
     <string name="torch_on">Подсветка вкл.</string>
     <string name="torch_not_lit">Подсветка: не горит!</string>
