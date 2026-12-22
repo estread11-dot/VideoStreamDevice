@@ -67,6 +67,7 @@ const VIDEO_END = 8;    // запись закончена, всё снятое 
  *  'audio'  ({rate, captureUs, pcm})        PCM 16 бит моно; captureUs — время первого отсчёта
  *  'video'  ({rotation, ptsUs, frameFlags, width, height, data, end})  сжатый кадр H.264/H.265 (Annex-B);
  *                                        end — кадра нет, это отметка: запись передана целиком
+ *  'partial' ()                          кадр или звук записи пришёл пока не целиком: сеть медленная, но работает
  *  'info'   (object)                     сведения о телефоне: заряд, место, увеличение…
  *  'notice' ({text, flags})              пояснение с телефона для человека
  *  'overlay' (state)                     надписи: настройки, шрифты, логотип (JSON с телефона)
@@ -247,6 +248,7 @@ class PhoneLink extends EventEmitter {
         }
         if (this.socket !== s) return; // обработчик события отключился — остальное уже не нужно
       }
+      if (buf.length >= 8 && (buf.readInt32BE(4) === MSG_VIDEO || buf.readInt32BE(4) === MSG_AUDIO)) this.emit('partial');
     });
 
     s.on('close', () => {

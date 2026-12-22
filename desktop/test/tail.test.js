@@ -5,17 +5,18 @@
 const { before, describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  ff, hasEncoder, FakePhone, startServer, testStream, testPicture, sleep, waitFor, look, frameTimes, decodeErrors,
+  ff, hasEncoder, FakePhone, startServer, phoneStream, testStream, testPicture, sleep, waitFor, look, frameTimes, decodeErrors,
 } = require('./fake-phone');
 
 const skip = ff.ok && hasEncoder('libx264') ? false : 'нужен FFmpeg с libx264';
-let h264, picture;
-before(async () => { if (!skip) [h264, picture] = await Promise.all([testStream(), testPicture()]); });
+let h264, heavy, picture; // heavy — неподвижная картинка: ключевые кадры по 80 КБ, остальные крошечные
+const STILL = ['-f', 'lavfi', '-i', 'mandelbrot=size=640x360:rate=30,loop=loop=-1:size=1:start=0', '-t', '2', '-crf', '1'];
+before(async () => { if (!skip) [h264, heavy, picture] = await Promise.all([testStream(), phoneStream('h264', STILL), testPicture()]); });
 
 const actions = (phone) => phone.requests.map((r) => r.action);
 
-/** Идёт запись по медленной сети, и у телефона накопилось несколько секунд ещё не переданного. */
-async function behind(t, phoneOptions, times) {
+/** Идёт запись по медленной сети, и у телефона накопилось backlog миллисекунд ещё не переданного. */
+async function behind(t, phoneOptions, times, backlog = 3000) {
   const phone = await new FakePhone({ stream: h264, bytesPerSec: 400_000, ...phoneOptions }).listen();
   phone.jpeg = phoneOptions.jpeg || null;
   const srv = await startServer({ times });
@@ -24,7 +25,7 @@ async function behind(t, phoneOptions, times) {
   await w.connect(phone);
   await w.record();
   await waitFor(() => w.pc().stats && w.pc().stats.frames > 10, 8000, 'first frames');
-  phone.skip(3000);
+  phone.skip(backlog);
   return { phone, srv, w };
 }
 
@@ -50,6 +51,15 @@ describe('остаток записи', { skip, concurrency: true }, () => {
       assert.deepEqual(phases, ['receiving', 'muxing'], 'окно знает, чего мы ждём');
       const last = w.json.filter((m) => m.type === 'pc').pop();
       assert.deepEqual([last.state, last.phase], ['idle', '']);
+    });
+  }
+
+  for (const kind of ['old', 'new']) {
+    test(`сеть еле работает, один кадр идёт дольше обычного срока ожидания (${kind}): ждём, пока приходят его части`, async (t) => {
+      const { phone, w } = await behind(t, { kind, stream: heavy, audio: false, bytesPerSec: 0 }, { tailQuiet: 1500, tailQuietMarked: 1500 }, 1000);
+      phone.bytesPerSec = 35_000; // ключевой кадр — больше двух секунд
+      const { lastSaved } = await w.stop();
+      assert.equal((await frameTimes(lastSaved.file)).length, phone.captured.length);
     });
   }
 

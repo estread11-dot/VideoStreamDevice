@@ -104,8 +104,8 @@ describe('запись не пропадает', { skip, concurrency: true }, ()
 
   test('компьютер спал дольше, чем телефон его ждёт: запись сохраняется, съёмка сама не возобновляется', async (t) => {
     const { sleep: fallAsleep, ...options } = sleepy();
-    const { w, phone } = await recording(t, 2, { ...options, times: { pcSlept: 1200, silence: 60000 } });
-    fallAsleep(2500);
+    const { w, phone } = await recording(t, 2, { ...options, times: { pcSlept: 3000, silence: 60000 } });
+    fallAsleep(4500);
     const { lastSaved, message, reports } = await w.saved();
     assert.match(message, /^Компьютер уснул во время записи/);
     assert.deepEqual([reports[0].reason, reports[0].file], ['slept', lastSaved.file]);

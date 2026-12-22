@@ -263,6 +263,10 @@ link.on('frame', (frame) => {
     c.sentAt = now;
   }
 });
+link.on('partial', () => { // один большой кадр по медленной сети может идти несколько секунд
+  pc.phoneSeenAt = clock();
+  if (pc.tail) pc.tail.mediaAt = pc.phoneSeenAt;
+});
 link.on('audio', (a) => {
   if (pc.tail) pc.tail.mediaAt = clock();
   if (pc.recorder) pc.recorder.addAudio(a);
@@ -977,8 +981,7 @@ async function pcSave(reason) {
   if (!BY_HAND.has(reason) || (pc.message && !clients.size)) report(reason, [pc.message, last ? savedText(last) : ''].filter(Boolean).join(' '), last);
   pc.phase = '';
   pcSetState('idle');
-  await checkDisk();
-  broadcastPc();
+  checkDisk().then(broadcastPc); // сколько места осталось; ждать ответа диска незачем — файл уже сохранён
 }
 
 /** Связь с телефоном изменилась. */
@@ -1556,4 +1559,5 @@ server.listen(HTTP_PORT, '127.0.0.1', () => {
   if (EXIT_WHEN_IDLE) scheduleExit(TIMES.firstWindow);
 });
 
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { quitServer().catch(() => process.exit(0)); });
+// Ctrl+C или закрытое окно терминала, из которого программу запустили: сначала дописываем файлы.
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { quitServer().catch(() => process.exit(0)); });

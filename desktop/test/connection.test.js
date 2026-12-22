@@ -25,7 +25,7 @@ async function listen(onSocket) {
 function connect(port, options) {
   const link = new PhoneLink(options);
   const events = [];
-  for (const type of ['state', 'status', 'video', 'info', 'notice']) link.on(type, (e) => events.push([type, e]));
+  for (const type of ['state', 'status', 'video', 'info', 'notice']) link.on(type, (e) => events.push([type, e, performance.now()]));
   link.connect('127.0.0.1', port);
   cleanup.push(() => link.stop());
   return { link, events, states: () => events.filter(([t]) => t === 'state').map(([, e]) => e.state) };
@@ -35,12 +35,11 @@ test('телефон замолчал: связь признаётся поте�
   const { port, sockets } = await listen((s, n) => {
     if (n === 1) s.write(message(MSG.STATUS)); // одно слово — и тишина
   });
-  const { link, states } = connect(port, { silenceMs: 400 });
-  await waitFor(() => link.state === 'connected', 2000, 'connected');
-  const from = performance.now();
-  await waitFor(() => states().includes('reconnecting'), 3000, 'reconnecting');
-  const took = performance.now() - from;
-  assert.ok(took > 250, `рано: ${Math.round(took)} мс`);
+  const { events, states } = connect(port, { silenceMs: 400 });
+  await waitFor(() => states().includes('reconnecting'), 5000, 'reconnecting');
+  const at = (state) => events.find(([, e]) => e.state === state)[2];
+  const took = at('reconnecting') - at('connected');
+  assert.ok(took > 390, `рано: ${Math.round(took)} мс`);
   await waitFor(() => sockets[0].destroyed, 1000, 'старое соединение закрыто');
 });
 
@@ -57,12 +56,12 @@ test('компьютер «замер» сам, а телефон продолж
   `, { eval: true, workerData: message(MSG.STATUS) });
   cleanup.push(() => worker.terminate());
   const port = await new Promise((resolve) => worker.once('message', resolve));
-  const { link, states } = connect(port, { silenceMs: 300 });
+  const { link, states } = connect(port, { silenceMs: 800 });
   await waitFor(() => link.state === 'connected', 2000, 'connected');
-  for (let i = 0; i < 3; i++) {
-    const until = performance.now() + 700;
+  for (let i = 0; i < 2; i++) {
+    const until = performance.now() + 1500;
     while (performance.now() < until) { /* диск не отвечает, компьютер спал… */ }
-    await sleep(120);
+    await sleep(250);
   }
   assert.deepEqual(states(), ['connecting', 'connected']);
 });

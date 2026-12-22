@@ -161,7 +161,9 @@ class FakePhone {
     this.zero = performance.now();
     this._clear();
     this.control = [];
-    this.budget = 0;
+    this.wire = Buffer.alloc(0); // начатое сообщение: что в нём ещё не передано
+    this.credit = 0;             // сколько байт сеть уже готова принять
+    this.pumpedAt = performance.now();
     this.sentFlags = -1;
     this.sentAt = 0;
     this.server = net.createServer((s) => this._accept(s));
@@ -207,7 +209,7 @@ class FakePhone {
     this.greeted = this.kind === 'old';
     this.receivedUs = null;  // что у него уже есть, компьютер пока не сообщил
     this.sentFlags = -1;
-    this.budget = 0;
+    this.wire = Buffer.alloc(0);
     if (this.info) this.control.push([MSG.INFO, Buffer.from(JSON.stringify(this.info))]);
     let buf = Buffer.alloc(0);
     s.on('data', (d) => {
@@ -249,11 +251,19 @@ class FakePhone {
   }
 
   _write(type, extra) {
-    const m = message(type, { flags: this.flags, sentAt: Math.round(this.nowUs() / 1000), ...extra });
-    if (this.bytesPerSec) this.budget -= m.length;
+    this.wire = message(type, { flags: this.flags, sentAt: Math.round(this.nowUs() / 1000), ...extra });
     this.sentFlags = this.flags;
     this.sentAt = performance.now();
-    if (this.sock && !this.sock.destroyed) this.sock.write(m);
+    return true;
+  }
+
+  /** Передаёт начатое сообщение: целиком или, если сеть медленная, сколько успеет. @return передано ли до конца */
+  _transmit() {
+    const part = this.bytesPerSec ? this.wire.subarray(0, Math.floor(this.credit)) : this.wire;
+    if (part.length) this.sock.write(part);
+    this.credit -= part.length;
+    this.wire = this.wire.subarray(part.length);
+    return !this.wire.length;
   }
 
   notice(text) { this.control.push([MSG.NOTICE, Buffer.from(text, 'utf8')]); }
@@ -324,6 +334,7 @@ class FakePhone {
   stop() {
     if (this.state === 'idle') return;
     this._capture();
+    if (this.jpeg) this._pump(); // последняя картинка уходит раньше, чем состояние «не записываю»
     this.state = 'idle';
     this.filming = null;
     if (this.kind === 'new') {
@@ -375,34 +386,43 @@ class FakePhone {
 
   _pump() {
     this._capture();
+    const now = performance.now();
+    this.credit += this.bytesPerSec * (now - this.pumpedAt) / 1000;
+    this.pumpedAt = now;
     if (!this.sock || !this.greeted || this.sock === this.muted) return;
-    if (this.bytesPerSec) this.budget = Math.min(this.budget + this.bytesPerSec / 100, this.bytesPerSec / 10);
-    while (!this.bytesPerSec || this.budget > 0) {
-      if (this.owner && this.audioQ.length) {
-        const a = this.audioQ.shift();
-        this.sentAudio.push(a);
-        this._write(MSG.AUDIO, { rotation: RATE, payload: audioPayload(a.startUs, a.t, this.tone) });
-      } else if (this.control.length) {
-        const [type, payload] = this.control.shift();
-        this._write(type, { payload });
-      } else if (this.owner && this.videoQ.length) {
-        const v = this.videoQ.shift();
-        this.sentVideo.push(v);
-        if (this.lose > 0) {
-          if (--this.lose === 0) { this.reachable = false; this.cut(); return; }
-          continue;
-        }
-        const { width, height } = this.stream;
-        this._write(MSG.VIDEO, { rotation: this.rotation, payload: videoPayload({ width, height, ...v }) });
-      } else if (this.picture) {
-        this._write(MSG.FRAME, { rotation: this.rotation, sentAt: Math.round(this.picture / 1000), payload: this.jpeg });
-        this.picture = 0;
-      } else if (this.flags !== this.sentFlags || performance.now() - this.sentAt > 1000) {
-        this._write(MSG.STATUS);
-      } else {
-        break;
-      }
+    while (this._transmit()) {
+      if (!this._next()) { this.credit = 0; return; } // передавать нечего
     }
+  }
+
+  /** Начинает следующее сообщение — самое важное из ожидающих. @return есть ли что передавать */
+  _next() {
+    if (this.owner && this.audioQ.length) {
+      const a = this.audioQ.shift();
+      this.sentAudio.push(a);
+      return this._write(MSG.AUDIO, { rotation: RATE, payload: audioPayload(a.startUs, a.t, this.tone) });
+    }
+    if (this.control.length) {
+      const [type, payload] = this.control.shift();
+      return this._write(type, { payload });
+    }
+    while (this.owner && this.videoQ.length) {
+      const v = this.videoQ.shift();
+      this.sentVideo.push(v);
+      if (this.lose > 0) {
+        if (--this.lose === 0) { this.reachable = false; this.cut(); return false; }
+        continue;
+      }
+      const { width, height } = this.stream;
+      return this._write(MSG.VIDEO, { rotation: this.rotation, payload: videoPayload({ width, height, ...v }) });
+    }
+    if (this.picture) {
+      const sentAt = Math.round(this.picture / 1000);
+      this.picture = 0;
+      return this._write(MSG.FRAME, { rotation: this.rotation, sentAt, payload: this.jpeg });
+    }
+    if (this.flags !== this.sentFlags || performance.now() - this.sentAt > 1000) return this._write(MSG.STATUS);
+    return false;
   }
 }
 

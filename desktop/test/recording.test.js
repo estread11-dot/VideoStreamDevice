@@ -126,7 +126,7 @@ describe('запись на компьютер', { skip, concurrency: true }, ()
   });
 
   test('видео перестало приходить посреди записи: предупреждаем один раз, запись продолжается', async (t) => {
-    const { phone, w } = await connected(t, {}, { times: { pcNoVideo: 1500 } });
+    const { phone, w } = await connected(t, {}, { times: { pcNoVideo: 2500 } });
     await w.record();
     await w.until(() => w.pc().stats && w.pc().stats.frames > 10, 5000, 'frames');
     phone.blind = true;
