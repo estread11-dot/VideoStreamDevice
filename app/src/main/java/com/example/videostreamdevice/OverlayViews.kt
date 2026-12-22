@@ -21,6 +21,19 @@ class OverlayPreviewView @JvmOverloads constructor(ctx: Context, attrs: Attribut
     private var sceneKey = ""
     /** Секунды от начала записи (для бегущей строки); < 0 — запись не идёт. */
     var timeSource: () -> Double = { -1.0 }
+    /**
+     * Следующий кадр бегущей строки. Пока её не видно, только проверяем время: запись могут начать и с другого
+     * устройства, а показ бывает по расписанию.
+     */
+    private val animate = object : Runnable {
+        override fun run() {
+            removeCallbacks(this)
+            val s = scene
+            // Окно не на экране — ждать нечего: когда оно вернётся, нарисуем заново.
+            if (s?.ticker == null || frameW <= 0 || windowVisibility != VISIBLE) return
+            if (s.tickerActive(timeSource())) postInvalidateOnAnimation() else postDelayed(this, 200)
+        }
+    }
 
     init {
         isClickable = false
@@ -60,7 +73,17 @@ class OverlayPreviewView @JvmOverloads constructor(ctx: Context, attrs: Attribut
         canvas.clipRect(0f, 0f, frameW.toFloat(), frameH.toFloat())
         s.draw(canvas, t)
         canvas.restore()
-        if (s.ticker != null && t >= 0) postInvalidateOnAnimation()
+        animate.run()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(animate)
+        super.onDetachedFromWindow()
     }
 }
 
