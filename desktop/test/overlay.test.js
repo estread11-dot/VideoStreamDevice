@@ -351,6 +351,11 @@ test('пока открывается одно видео, выбрали дру
     await waitFor(() => c.last('ticker').recent.length, 5000, 'recent list');
     c.send({ cmd: 'tickerPick' });
     await waitFor(() => readers.length, 15000, 'slow file is being read');
+    // «Выбрать видео…» действует и сейчас: окно выбора уже закрыто, ждать медленный файл незачем.
+    const tries = () => c.json.filter((m) => m.type === 'ticker' && m.state === 'probing').length;
+    const first = tries();
+    c.send({ cmd: 'tickerPick' });
+    await waitFor(() => tries() > first, 5000, 'another choice is accepted');
     c.send({ cmd: 'tickerUse', file: srcVideo });
     await tickerChosen(c);
     // Первый файл «дочитался» (и не открылся) — на выбор это уже не влияет.

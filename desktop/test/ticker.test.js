@@ -6,7 +6,7 @@ const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { timing, filterGraph, pngSize, outputPath, recentVideos, probe, TickerJob } = require('../lib/ticker');
+const { timing, filterGraph, pngSize, outputPath, recentVideos, probe, failureText, TickerJob } = require('../lib/ticker');
 const { findFfmpeg } = require('../lib/recorder');
 
 const layout = { speed: 100, spacing: 500, stripW: 300, frameW: 1000, textTop: 650, bandTop: 640, bandH: 60, band: true, bandColor: '#112233', bandAlpha: 0.5 };
@@ -199,6 +199,33 @@ test('отмена раньше, чем запустился FFmpeg: он и н�
   assert.deepEqual(logged, []);
   assert.deepEqual(files(), ['Видео.mkv', 'Строка.png']);
 }));
+
+test('готовый файл на миг занят (антивирус, облако): видео всё равно сохраняется', (t) => withJob(t, {}, async ({ job, end, files }) => {
+  await job.start();
+  // Вместо антивируса мешает папка с таким же именем: первая попытка назвать файл не удаётся.
+  fs.mkdirSync(job.output);
+  const { rename } = fs.promises;
+  t.mock.method(fs.promises, 'rename', (...args) => rename(...args).catch((e) => { fs.rmSync(job.output, { recursive: true, force: true }); throw e; }));
+  assert.deepEqual(await end, ['done', job.output]);
+  assert.ok(fs.statSync(job.output).isFile());
+  assert.deepEqual(files(), ['Видео (бегущая строка).mkv', 'Видео.mkv', 'Строка.png']);
+}));
+
+test('отмена, пока готовый файл занят: больше не ждём, лишнего не остаётся', (t) => withJob(t, {}, async ({ job, end, files }) => {
+  await job.start();
+  fs.mkdirSync(job.output);
+  const { rename } = fs.promises;
+  t.mock.method(fs.promises, 'rename', (...args) => rename(...args).catch((e) => { job.cancel(); throw e; }));
+  assert.deepEqual(await end, ['cancelled', undefined]);
+  for (let i = 0; i < 100 && files().includes('Видео (бегущая строка).mkv.part'); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(files(), ['Видео (бегущая строка).mkv', 'Видео.mkv', 'Строка.png']);
+}));
+
+test('ошибка FFmpeg — понятными словами', () => {
+  assert.match(failureText('av_interleaved_write_frame(): No space left on device\nConversion failed!\n', 1, 'D:\\Видео'), /не хватает места.*«D:\\Видео»/i);
+  assert.equal(failureText('первая строка\r\nInvalid data\r\n', 1, 'D:\\'), 'FFmpeg не смог обработать видео: Invalid data');
+  assert.equal(failureText('', 3, 'D:\\'), 'FFmpeg не смог обработать видео: код 3');
+});
 
 test('FFmpeg не ответил: понятная ошибка, и неудачный ответ не запоминается', async (t) => {
   // Вместо FFmpeg — программа, которая не знает его параметров.

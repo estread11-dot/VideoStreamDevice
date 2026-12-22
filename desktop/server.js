@@ -757,12 +757,13 @@ async function handleCommand(client, msg) {
     case 'tickerPick': {
       if (tk.picking) return;
       tk.picking = true;
+      let f = null;
       try {
-        const f = await ticker.pickFile(tk.info ? path.dirname(tk.info.file) : recordDir());
-        if (f) await tickerChoose(f, true);
+        f = await ticker.pickFile(tk.info ? path.dirname(tk.info.file) : recordDir());
       } finally {
-        tk.picking = false;
+        tk.picking = false; // окно выбора закрыто: пока файл открывается, можно выбрать и другой
       }
+      if (f) await tickerChoose(f, true);
       break;
     }
     case 'tickerUse': {

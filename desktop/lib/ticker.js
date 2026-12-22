@@ -106,6 +106,19 @@ async function canWrite(dir) {
 }
 
 /**
+ * Действие с файлом, который ненадолго могли занять антивирус или синхронизация с облаком: повторяем его около 5 с,
+ * пока оно ещё нужно. @return null — получилось, иначе ошибка
+ */
+async function patiently(action, needed = () => true) {
+  for (let i = 0; ; i++) {
+    let error;
+    try { await action(); return null; } catch (e) { error = e; }
+    await new Promise((r) => setTimeout(r, 250));
+    if (i === 20 || !needed()) return error;
+  }
+}
+
+/**
  * Свободное имя «<имя> (бегущая строка).mp4», «… (бегущая строка 2).mp4» и т. д. — рядом с исходным файлом,
  * а если туда записывать нельзя — в папке fallbackDir.
  */
@@ -170,6 +183,13 @@ function filterGraph(layout, tm) {
   // Кодировщики принимают только чётный размер: у кадра 641×361 отрезаем лишний столбец и строку.
   parts.push(`[${cur}]crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,format=yuv420p[vout]`);
   return parts.join(';');
+}
+
+/** Почему FFmpeg не обработал видео (errTail — его последние сообщения, dir — папка результата). */
+function failureText(errTail, code, dir) {
+  if (/no space left/i.test(errTail)) return `Не хватает места на диске для нового видео (папка «${dir}»). Освободите место и попробуйте ещё раз.`;
+  const last = errTail.trim().split(/\r?\n/).filter(Boolean).pop() || `код ${code}`;
+  return `FFmpeg не смог обработать видео: ${last}`;
 }
 
 /**
@@ -254,25 +274,24 @@ class TickerJob extends EventEmitter {
     p.on('error', (e) => { errTail += e.message; });
     p.on('close', (code) => {
       this.proc = null;
-      if (this.cancelled) {
-        fs.rm(this.part, { force: true }, () => {});
-        this.emit('cancelled');
-        return;
-      }
-      if (code === 0) {
-        try {
-          fs.renameSync(this.part, this.output);
-          this.emit('done', this.output);
-          return;
-        } catch (e) {
-          errTail += e.message;
-        }
-      }
-      fs.rm(this.part, { force: true }, () => {});
-      this.log('ticker ffmpeg failed', code, errTail);
-      const last = errTail.trim().split(/\r?\n/).filter(Boolean).pop() || `код ${code}`;
-      this.emit('error', `FFmpeg не смог обработать видео: ${last}`);
+      this.finish(code, errTail);
     });
+  }
+
+  /** FFmpeg завершился: готовый файл назвать своим именем, недописанный или ненужный — убрать. */
+  async finish(code, errTail) {
+    let fault = '';
+    if (!this.cancelled && code === 0) {
+      const e = await patiently(() => fsp.rename(this.part, this.output), () => !this.cancelled);
+      if (!e) { this.emit('done', this.output); return; }
+      this.log('ticker rename failed', e.message);
+      fault = `Видео обработано, но сохранить его не удалось (${e.code}). Возможно, файл занят другой программой, например антивирусом. Попробуйте ещё раз.`;
+    } else if (!this.cancelled) {
+      this.log('ticker ffmpeg failed', code, errTail);
+      fault = failureText(errTail, code, path.dirname(this.output));
+    }
+    patiently(() => fsp.rm(this.part, { force: true }));
+    if (this.cancelled) this.emit('cancelled'); else this.emit('error', fault);
   }
 
   cancel() {
@@ -358,4 +377,4 @@ async function recentVideos(dir, chosen, limit, onAwake, disk = fsp) {
   return found.sort((a, b) => b.mtime - a.mtime).slice(0, limit).map((x) => x.file);
 }
 
-module.exports = { probe, timing, filterGraph, TickerJob, pngSize, pickFile, recentVideos, outputPath, VIDEO_EXT };
+module.exports = { probe, timing, filterGraph, TickerJob, failureText, pngSize, pickFile, recentVideos, outputPath, VIDEO_EXT };
