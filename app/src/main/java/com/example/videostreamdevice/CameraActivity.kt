@@ -2126,11 +2126,11 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             val streamRes = imageAnalysis?.resolutionInfo?.resolution
             if (pcBinding) {
                 // Запись на компьютер: камера отдаёт кадры нужного размера, телефон сжимает их сам.
-                val size = pcVideoSize.ifEmpty { streamRes?.let { "${it.width}×${it.height}" } ?: "—" }
+                val size = pcVideoSize.ifEmpty { sizeText(streamRes) }
                 sb.append("Видео на компьютер: $size")
             } else {
-                sb.append("Видео: ${videoRes?.let { "${it.width}×${it.height}" } ?: "—"}")
-                sb.append(", поток: ${if (fallbackMode) "с экрана" else streamRes?.let { "${it.width}×${it.height}" } ?: "—"}")
+                sb.append("Видео: ${sizeText(videoRes)}")
+                sb.append(", поток: ${if (fallbackMode) "с экрана" else sizeText(streamRes)}")
             }
             sb.append(", камера: $hardwareLevel")
             sb.append('\n')
@@ -2149,6 +2149,9 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             main.postDelayed(this, 500)
         }
     }
+
+    /** «1920×1080» — длинная сторона первой: как повёрнут кадр, сказано отдельной строкой. */
+    private fun sizeText(s: Size?) = if (s == null) "—" else "${max(s.width, s.height)}×${min(s.width, s.height)}"
 
     private fun describeViewers(list: List<StreamServer.Viewer>, windowMs: Long): String {
         fun one(v: StreamServer.Viewer) = "${v.address}, ${(v.framesShown * 1000L + windowMs / 2) / windowMs.coerceAtLeast(1)} к/с" +
