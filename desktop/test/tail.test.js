@@ -5,18 +5,19 @@
 const { before, describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  ff, hasEncoder, FakePhone, startServer, testStream, sleep, waitFor, look, frameTimes, decodeErrors,
+  ff, hasEncoder, FakePhone, startServer, testStream, testPicture, sleep, waitFor, look, frameTimes, decodeErrors,
 } = require('./fake-phone');
 
 const skip = ff.ok && hasEncoder('libx264') ? false : 'нужен FFmpeg с libx264';
-let h264;
-before(async () => { if (!skip) h264 = await testStream(); });
+let h264, picture;
+before(async () => { if (!skip) [h264, picture] = await Promise.all([testStream(), testPicture()]); });
 
 const actions = (phone) => phone.requests.map((r) => r.action);
 
 /** Идёт запись по медленной сети, и у телефона накопилось несколько секунд ещё не переданного. */
 async function behind(t, phoneOptions, times) {
   const phone = await new FakePhone({ stream: h264, bytesPerSec: 400_000, ...phoneOptions }).listen();
+  phone.jpeg = phoneOptions.jpeg || null;
   const srv = await startServer({ times });
   t.after(async () => { phone.close(); await srv.stop(); });
   const w = await srv.window();
@@ -51,6 +52,14 @@ describe('остаток записи', { skip, concurrency: true }, () => {
       assert.deepEqual([last.state, last.phase], ['idle', '']);
     });
   }
+
+  test('приложение присылает картинки, а «стоп» доходит с опозданием: видео и звук кончаются вместе', async (t) => {
+    const { phone, w } = await behind(t, { kind: 'old', bytesPerSec: 0, jpeg: picture });
+    phone.lag = 1000;
+    const { lastSaved } = await w.stop();
+    const f = await look(lastSaved.file);
+    assert.ok(f.video > 4 && Math.abs(f.video - f.audio) < 0.3, `видео ${f.video} с, звук ${f.audio} с`);
+  });
 
   test('телефон закончил сам: файл сохраняется сразу и целиком, причина названа', async (t) => {
     const { phone, srv, w } = await behind(t, { kind: 'new' });

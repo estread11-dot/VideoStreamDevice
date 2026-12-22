@@ -146,6 +146,7 @@ class FakePhone {
     this.reachable = true;   // false — телефон не в сети
     this.beforeFlag = false; // первые кадры уходят раньше, чем сообщение о записи
     this.blind = false;      // камера не отдаёт кадры (звук при этом есть)
+    this.lag = 0;            // команды доходят с опозданием, мс
     this.lose = 0;           // столько следующих кадров «потеряется в пути», после чего связь оборвётся
     this.info = null;
     this.commands = [];
@@ -217,7 +218,8 @@ class FakePhone {
         buf = buf.subarray(12);
         if (this.sock !== s || s === this.muted) continue;
         this.greeted = true;
-        this._command(type, value);
+        if (this.lag) setTimeout(() => this._command(type, value), this.lag);
+        else this._command(type, value);
       }
     });
     s.on('close', () => { if (this.sock === s) this._gone(s); });

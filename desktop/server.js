@@ -244,7 +244,8 @@ link.on('notice', ({ text, flags }) => {
   else broadcast({ type: 'notice', text });
 });
 link.on('frame', (frame) => {
-  if (pc.recorder && !pc.tail) pc.recorder.addFrame(frame);
+  // После «стоп» берём картинки, только пока сам телефон считает, что записывает: он узнаёт об остановке не сразу.
+  if (pc.recorder && (!pc.tail || has(phone.FLAG_PC_RECORDING))) pc.recorder.addFrame(frame);
   const now = Date.now();
   let packet = null;
   for (const c of clients) {
