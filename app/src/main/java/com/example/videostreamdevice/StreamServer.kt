@@ -4,8 +4,10 @@ import android.os.SystemClock
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -14,27 +16,42 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlin.math.min
 
 /**
- * TCP-сервер на телефоне. Обслуживает одного зрителя (планшет или компьютер).
- * Новое подключение вытесняет старое — это и есть «повторное подключение»:
- * если зритель потерял связь и подключился заново, старый «зависший» сокет
- * закрывается.
+ * TCP-сервер на телефоне. Обслуживает нескольких зрителей сразу (планшет и компьютер), каждого —
+ * в своём темпе: медленный зритель получает меньше кадров и не задерживает остальных.
+ *
+ * Зритель, который потерял связь и подключился заново, сменяет своё старое «зависшее»
+ * подключение: у одного устройства (адреса) — одно подключение. Посторонняя программа, которая
+ * просто открыла порт, зрителем не становится и никому не мешает: сначала нужно прислать
+ * сообщение нашего протокола (планшет и компьютер сразу присылают MSG_PING).
+ *
+ * Звук и сжатое видео для записи получает только тот, кто её попросил (см. [startRecording]). Если он
+ * потерял связь, они копятся в [RecordingQueue] до его возвращения.
  *
  * Сервер полностью независим от записи видео на телефоне: что бы ни происходило
  * с сетью, запись в память телефона продолжается.
  */
-class StreamServer(private val listener: Listener) {
+class StreamServer(
+    private val listener: Listener,
+    private val port: Int = Protocol.PORT,
+    /** Часы (мс); в тестах — свои. */
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() },
+) {
 
+    /** Вызывается из фоновых потоков; о появлении и уходе зрителей — строго по порядку. */
     interface Listener {
-        /** Вызывается из фоновых потоков. address == null — зритель отключился. */
-        fun onClientChanged(address: String?)
-        /** Кадр показан у зрителя; latencyMs — от съёмки до показа. */
-        fun onFrameDelivered(latencyMs: Int)
+        /** Зритель подключился. Приходит раньше любых его команд. */
+        fun onViewerConnected(viewer: Int, address: String)
+        /** Зритель отключился или его сменило новое подключение с того же устройства. */
+        fun onViewerGone(viewer: Int)
         fun onServerError(message: String)
-        /** Команда от зрителя: MSG_TORCH, MSG_PHONE_RECORD или MSG_PC_RECORD. */
-        fun onCommand(type: Int, value: Long)
-        /** Сеть не успевает передавать видео: очередь сброшена, нужен ключевой кадр. */
+        /** Сервер снова работает после ошибки. */
+        fun onServerReady()
+        /** Команда от зрителя: MSG_TORCH, MSG_PHONE_RECORD, MSG_PC_RECORD или MSG_ZOOM. */
+        fun onCommand(viewer: Int, type: Int, value: Long)
+        /** Продолжить видео можно только с ключевого кадра (очередь переполнилась, компьютер вернулся): нужен новый. */
         fun onVideoOverflow()
         /** Зритель попросил присылать надписи (MSG_OVERLAY_GET); fresh — только что подписался. */
         fun onOverlayGet(value: Long, fresh: Boolean)
@@ -42,124 +59,272 @@ class StreamServer(private val listener: Listener) {
         fun onOverlayUpload(type: Int, data: ByteArray)
     }
 
-    /** Флаги состояния. При изменении зритель узнаёт о нём сразу, не дожидаясь кадра. */
+    /** Сведения о зрителе для экрана телефона. */
+    class Viewer(val id: Int, val address: String, val framesShown: Int, val latencyMs: Int)
+
+    /** Флаги состояния. При изменении зрители узнают о нём сразу, не дожидаясь кадра. */
     @Volatile var flags: Int = 0
         set(value) {
             if (field != value) {
                 field = value
-                session?.wake()
+                for (s in sessions) s.wake()
             }
         }
     @Volatile var recordingMs: Long = 0
 
-    @Volatile private var running = false
-    private var serverSocket: ServerSocket? = null
     private val sessionLock = Any()
-    @Volatile private var session: ClientSession? = null
+    /** Подключённые зрители, от старых к новым. Список не меняется, а заменяется целиком (под [sessionLock]). */
+    @Volatile private var sessions: List<ClientSession> = emptyList()
+    /** Кому идут звук и сжатое видео записи на компьютер. */
+    @Volatile private var recorder: ClientSession? = null
+    private val recording = RecordingQueue()
+    /** Текущий запуск сервера; null — остановлен. */
+    private var acceptor: Acceptor? = null
+    private val nextId = AtomicInteger(1)
+    /** Последние сведения о телефоне (MSG_INFO): новый зритель получает их сразу. */
+    @Volatile private var info: ByteArray? = null
 
     fun start() {
-        if (running) return
-        running = true
-        thread(name = "vsd-accept", isDaemon = true) { acceptLoop() }
+        synchronized(sessionLock) {
+            if (acceptor != null) return
+            acceptor = Acceptor().also { it.start() }
+        }
     }
 
     fun stop() {
-        running = false
-        try { serverSocket?.close() } catch (_: Exception) {}
-        synchronized(sessionLock) {
-            session?.close()
-            session = null
+        val old = synchronized(sessionLock) {
+            acceptor?.close()
+            acceptor = null
+            recorder = null
+            recording.clear()
+            sessions.also { sessions = emptyList() }
         }
+        for (s in old) s.close()
     }
 
-    val hasClient: Boolean get() = session?.isAlive == true
+    val hasClient: Boolean get() = sessions.isNotEmpty()
 
-    /** Стоит ли кодировать новый кадр (есть зритель и он успевает). */
-    fun wantsFrame(): Boolean = session?.canAcceptFrame() == true
+    /** Стоит ли кодировать новый кадр: есть зритель, который успевает его показать. */
+    fun wantsFrame(): Boolean {
+        // Видео записи ждёт сети — картинку для окон передаём пореже: запись важнее.
+        if (recording.videoBytes > BUSY_BYTES && clock() - frameOfferedAt < BUSY_FRAME_INTERVAL_MS) return false
+        return sessions.any { it.canAcceptFrame() }
+    }
+    @Volatile private var frameOfferedAt = 0L
 
     fun offerFrame(jpeg: ByteArray, rotation: Int, captureTimeMs: Long) {
-        session?.offer(jpeg, rotation, captureTimeMs)
+        frameOfferedAt = clock()
+        for (s in sessions) if (s.canAcceptFrame()) s.offer(jpeg, rotation, captureTimeMs)
     }
+
+    /** Начать запись на компьютер: звук и видео пойдут зрителю [viewer]. @return номер записи; 0 — зрителя уже нет. */
+    fun startRecording(viewer: Int): Int = synchronized(sessionLock) {
+        val s = sessions.firstOrNull { it.id == viewer } ?: return 0
+        val id = recording.open()
+        recorder = s
+        recording.attach(s)
+        id
+    }
+
+    /** Продолжить запись после переподключения: сначала — то, что компьютер не успел получить. */
+    fun resumeRecording(viewer: Int): Boolean {
+        val exact = synchronized(sessionLock) {
+            val s = sessions.firstOrNull { it.id == viewer } ?: return false
+            if (!recording.isOpen) return false
+            recorder = s
+            recording.attach(s, s.receivedUs).also { s.wake() }
+        }
+        if (!exact) listener.onVideoOverflow() // ждать следующего ключевого кадра незачем — просим сразу
+        return true
+    }
+
+    /** Запись [id] остановлена. Снятое, но ещё не отправленное досылается, затем приходит отметка конца. */
+    fun finishRecording(id: Int) {
+        recording.finish(id)
+        recorder?.wake()
+    }
+
+    /** Сколько сжатого видео ждёт отправки, байт. */
+    val recordingBacklog: Long get() = recording.videoBytes
 
     fun offerAudio(captureTimeUs: Long, sampleRate: Int, pcm: ByteArray) {
-        session?.offerAudio(AudioChunk(captureTimeUs, sampleRate, pcm))
+        recording.offerAudio(RecordingQueue.Audio(captureTimeUs, sampleRate, pcm))
+        recorder?.wake()
     }
 
-    /** Сжатое видео H.264 для записи на компьютер (не пропускается, кроме переполнения сети). */
-    fun offerVideo(ptsUs: Long, frameFlags: Int, width: Int, height: Int, rotation: Int, data: ByteArray) {
-        session?.offerVideo(VideoChunk(ptsUs, frameFlags, width, height, rotation, data))
+    /** Сжатое видео записи [id]: не пропускается, пока хватает памяти. */
+    fun offerVideo(id: Int, ptsUs: Long, frameFlags: Int, width: Int, height: Int, rotation: Int, data: ByteArray) {
+        val ok = recording.offerVideo(id, RecordingQueue.Video(ptsUs, frameFlags, width, height, rotation, data))
+        recorder?.wake()
+        if (!ok) listener.onVideoOverflow()
     }
 
-    /** Надписи для окна на компьютере (только зрителю, который их попросил). */
+    /** Надписи для окна на компьютере (только зрителям, которые их попросили). */
     fun offerOverlay(type: Int, data: ByteArray) {
-        session?.offerControl(type, data)
+        for (s in sessions) if (s.overlayWanted) s.offerControl(type, data)
     }
 
-    /** Текущий зритель попросил присылать надписи. */
-    val overlayWanted: Boolean get() = session?.overlayWanted == true
+    /** Сведения о телефоне (MSG_INFO) — всем зрителям. */
+    fun offerInfo(data: ByteArray) {
+        info = data
+        for (s in sessions) s.offerControl(Protocol.MSG_INFO, data)
+    }
 
-    private class AudioChunk(val captureTimeUs: Long, val sampleRate: Int, val pcm: ByteArray)
-    private class VideoChunk(
-        val ptsUs: Long, val frameFlags: Int, val width: Int, val height: Int, val rotation: Int, val data: ByteArray,
-    )
+    /** Пояснение зрителю [viewer] (0 — всем): почему команда не выполнена или запись прервалась (MSG_NOTICE). */
+    fun notice(viewer: Int, text: String) {
+        for (s in sessions) if (viewer == 0 || s.id == viewer) s.offerControl(Protocol.MSG_NOTICE, text.toByteArray(Charsets.UTF_8))
+    }
 
-    private fun acceptLoop() {
-        while (running) {
-            try {
+    /** Кто-то из зрителей попросил присылать надписи. */
+    val overlayWanted: Boolean get() = sessions.any { it.overlayWanted }
+    /** У кого-то из зрителей открыта панель надписей. */
+    val overlayDemo: Boolean get() = sessions.any { it.overlayDemo }
+
+    /** Зрители; число показанных кадров — с прошлого вызова. */
+    fun viewers(): List<Viewer> = sessions.map { it.takeStats() }
+
+    /**
+     * Один запуск сервера: свой поток и свой сокет. Поэтому быстрые stop() и start() подряд
+     * не оставляют двух принимающих потоков и незакрытых подключений.
+     */
+    private inner class Acceptor {
+        @Volatile private var closed = false
+        private var serverSocket: ServerSocket? = null
+        /** Подключились, но ещё не представились. */
+        private val waiting = AtomicInteger(0)
+
+        fun start() {
+            thread(name = "vsd-accept", isDaemon = true) { loop() }
+        }
+
+        fun close() {
+            synchronized(this) {
+                closed = true
+                try { serverSocket?.close() } catch (_: Exception) {}
+            }
+        }
+
+        private fun loop() {
+            var failed = false
+            while (!closed) {
                 val ss = ServerSocket()
-                ss.reuseAddress = true
-                ss.bind(InetSocketAddress(Protocol.PORT))
-                serverSocket = ss
-                while (running) {
-                    val socket = ss.accept()
-                    socket.tcpNoDelay = true
-                    socket.soTimeout = Protocol.READ_TIMEOUT_MS
-                    // Небольшой буфер отправки: меньше кадров «застревает» в пути.
-                    socket.sendBufferSize = 128 * 1024
-                    val newSession = ClientSession(socket)
-                    synchronized(sessionLock) {
-                        session?.close()
-                        session = newSession
-                    }
-                    newSession.start()
-                    listener.onClientChanged(socket.inetAddress?.hostAddress ?: "?")
-                }
-            } catch (e: Exception) {
-                if (running) {
+                try {
+                    synchronized(this) { serverSocket = ss }
+                    if (closed) return
+                    ss.reuseAddress = true
+                    ss.bind(InetSocketAddress(port))
+                    if (failed) { failed = false; listener.onServerReady() }
+                    while (!closed) greet(ss.accept())
+                } catch (e: Exception) {
+                    if (closed) return
+                    failed = true
                     Log.w(TAG, "server error", e)
                     listener.onServerError("Ошибка сервера: ${e.message}. Повтор…")
-                    try { serverSocket?.close() } catch (_: Exception) {}
-                    SystemClock.sleep(1000)
+                } finally {
+                    try { ss.close() } catch (_: Exception) {}
+                }
+                try { Thread.sleep(1000) } catch (_: InterruptedException) { return }
+            }
+        }
+
+        /** Подключение становится зрителем только после первого сообщения нашего протокола. */
+        private fun greet(socket: Socket) {
+            if (waiting.incrementAndGet() > MAX_WAITING) {
+                waiting.decrementAndGet()
+                try { socket.close() } catch (_: Exception) {}
+                return
+            }
+            thread(name = "vsd-hello", isDaemon = true) {
+                var adopted = false
+                try {
+                    socket.tcpNoDelay = true
+                    socket.soTimeout = HELLO_TIMEOUT_MS
+                    // Небольшой буфер отправки: меньше кадров «застревает» в пути.
+                    socket.sendBufferSize = 128 * 1024
+                    val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+                    val type = input.readInt()
+                    val value = input.readLong()
+                    if (type !in Protocol.VIEWER_TYPES) throw IOException("неизвестное сообщение $type")
+                    socket.soTimeout = Protocol.READ_TIMEOUT_MS
+                    val s = ClientSession(nextId.getAndIncrement(), socket, input)
+                    adopted = adopt(s)
+                    if (adopted) s.start(type, value)
+                } catch (e: Exception) {
+                    Log.i(TAG, "not a viewer: ${e.message}")
+                } finally {
+                    waiting.decrementAndGet()
+                    if (!adopted) try { socket.close() } catch (_: Exception) {}
                 }
             }
         }
+
+        private fun adopt(s: ClientSession): Boolean {
+            synchronized(sessionLock) {
+                if (closed) return false
+                // Старое подключение того же устройства; а если зрителей слишком много — самое давнее, но не ведущее запись.
+                val out = sessions.filter { it.address == s.address }.toMutableList()
+                val stay = (sessions - out.toSet()).toMutableList()
+                while (stay.size >= MAX_VIEWERS) {
+                    val extra = stay.firstOrNull { it !== recorder } ?: stay.first()
+                    stay.remove(extra)
+                    out.add(extra)
+                }
+                sessions = stay + s
+                for (o in out) {
+                    forgetRecorder(o)
+                    o.close()
+                    listener.onViewerGone(o.id)
+                }
+                info?.let { s.offerControl(Protocol.MSG_INFO, it) }
+                listener.onViewerConnected(s.id, s.address)
+            }
+            return true
+        }
     }
 
-    private inner class ClientSession(private val socket: Socket) {
+    /** Под [sessionLock]: подключение, ведущее запись, пропало — копим снятое до его возвращения. */
+    private fun forgetRecorder(s: ClientSession) {
+        if (recorder !== s) return
+        recorder = null
+        recording.detach()
+    }
+
+    private inner class ClientSession(
+        val id: Int,
+        private val socket: Socket,
+        private val input: DataInputStream,
+    ) {
+        val address: String = socket.inetAddress?.hostAddress ?: "?"
         private val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 64 * 1024))
         private val lock = Object()
         private var pendingJpeg: ByteArray? = null
         private var pendingRotation = 0
         private var pendingCaptureMs = 0L
-        private val audioQueue = ArrayDeque<AudioChunk>()
-        private val videoQueue = ArrayDeque<VideoChunk>()
-        private var videoBytes = 0L
-        /** Надписи, логотип, шрифт: от каждого вида отправляется только последнее. */
+        /** Надписи, логотип, шрифт, сведения о телефоне: от каждого вида отправляется только последнее. */
         private val control = LinkedHashMap<Int, ByteArray>()
         @Volatile var overlayWanted = false
-        /** Новый зритель получает видео только с параметров кодека или ключевого кадра. */
-        private var dropUntilKey = true
+            private set
+        @Volatile var overlayDemo = false
+            private set
+        /** Время последнего кадра записи, который уже есть у этого компьютера (MSG_PC_RESUME); -1 — не сообщил. */
+        @Volatile var receivedUs = -1L
+            private set
         private val inFlight = AtomicInteger(0)
         @Volatile private var lastLatencyMs = -1
+        private val framesShown = AtomicInteger(0)
         private val alive = AtomicBoolean(true)
-        val isAlive: Boolean get() = alive.get()
+        private val isAlive: Boolean get() = alive.get()
         private var lastSentAt = 0L
         private var lastSentFlags = -1
+        private var lastFrameAt = 0L
 
-        fun start() {
+        /** @param firstType, firstValue первое сообщение зрителя — оно уже прочитано. */
+        fun start(firstType: Int, firstValue: Long) {
             thread(name = "vsd-writer", isDaemon = true) { writerLoop() }
-            thread(name = "vsd-reader", isDaemon = true) { readerLoop() }
+            thread(name = "vsd-reader", isDaemon = true) { readerLoop(firstType, firstValue) }
         }
+
+        fun takeStats() = Viewer(id, address, framesShown.getAndSet(0), lastLatencyMs)
 
         fun canAcceptFrame() = isAlive && inFlight.get() < Protocol.MAX_IN_FLIGHT
 
@@ -172,41 +337,7 @@ class StreamServer(private val listener: Listener) {
             }
         }
 
-        fun offerAudio(chunk: AudioChunk) {
-            synchronized(lock) {
-                audioQueue.addLast(chunk)
-                // Сеть стоит дольше ~4 с — выбрасываем самое старое: компьютер заполнит пропуск тишиной.
-                while (audioQueue.size > MAX_AUDIO_CHUNKS) audioQueue.removeFirst()
-                lock.notifyAll()
-            }
-        }
-
-        fun offerVideo(chunk: VideoChunk) {
-            val isKey = chunk.frameFlags and Protocol.VIDEO_KEY != 0
-            val isConfig = chunk.frameFlags and Protocol.VIDEO_CONFIG != 0
-            var overflow = false
-            synchronized(lock) {
-                // После переполнения ждём ключевой кадр: без него кадры не раскодировать.
-                if (dropUntilKey && !isKey && !isConfig) return
-                if (isKey) dropUntilKey = false
-                videoQueue.addLast(chunk)
-                videoBytes += chunk.data.size
-                if (videoBytes > MAX_VIDEO_BYTES) {
-                    // Сеть не успевает ~10 с видео — сбрасываем очередь (параметры кодека оставляем).
-                    val config = videoQueue.lastOrNull { it.frameFlags and Protocol.VIDEO_CONFIG != 0 }
-                    videoQueue.clear()
-                    videoBytes = 0
-                    if (config != null) { videoQueue.addLast(config); videoBytes = config.data.size.toLong() }
-                    dropUntilKey = true
-                    overflow = true
-                }
-                lock.notifyAll()
-            }
-            if (overflow) listener.onVideoOverflow()
-        }
-
         fun offerControl(type: Int, data: ByteArray) {
-            if (!overlayWanted) return
             synchronized(lock) {
                 control.remove(type)
                 control[type] = data
@@ -224,50 +355,49 @@ class StreamServer(private val listener: Listener) {
                     var jpeg: ByteArray? = null
                     var rotation = 0
                     var captureMs = 0L
-                    var audio: AudioChunk? = null
-                    var video: VideoChunk? = null
                     var ctlType = 0
                     var ctl: ByteArray? = null
                     synchronized(lock) {
                         val frameReady = pendingJpeg != null && inFlight.get() < Protocol.MAX_IN_FLIGHT
-                        if (audioQueue.isEmpty() && videoQueue.isEmpty() && control.isEmpty() && !frameReady &&
-                            flags == lastSentFlags) {
+                        if (!recording.hasDataFor(this) && control.isEmpty() && !frameReady &&
+                            flags == lastSentFlags && isAlive) {
                             lock.wait(250)
                         }
-                        // Порядок важности: звук, надписи (редко и немного), видео для записи, картинка для окна.
-                        audio = audioQueue.removeFirstOrNull()
-                        if (audio == null && control.isNotEmpty()) {
-                            val e = control.entries.first()
-                            ctlType = e.key
-                            ctl = e.value
-                            control.remove(e.key)
-                        }
-                        if (audio == null && ctl == null) {
-                            video = videoQueue.removeFirstOrNull()
-                            video?.let { videoBytes -= it.data.size }
-                        }
-                        if (audio == null && video == null && pendingJpeg != null && inFlight.get() < Protocol.MAX_IN_FLIGHT) {
+                    }
+                    // Порядок важности: звук, надписи (редко и немного), видео для записи, картинка для окна.
+                    val audio = recording.pollAudio(this)
+                    if (audio == null) synchronized(lock) {
+                        control.entries.firstOrNull()?.let { ctlType = it.key; ctl = it.value }
+                        if (ctl != null) control.remove(ctlType)
+                    }
+                    // Видео записи накопилось — картинку для окна всё равно изредка пропускаем вперёд.
+                    val busy = recording.videoBytes > BUSY_BYTES && clock() - lastFrameAt >= BUSY_FRAME_INTERVAL_MS
+                    var video = if (audio == null && ctl == null && !busy) recording.pollVideo(this) else null
+                    // Кадр берём, только если отправляем именно его: иначе он пропал бы.
+                    if (audio == null && ctl == null && video == null) synchronized(lock) {
+                        if (pendingJpeg != null && inFlight.get() < Protocol.MAX_IN_FLIGHT) {
                             jpeg = pendingJpeg
                             rotation = pendingRotation
                             captureMs = pendingCaptureMs
                             pendingJpeg = null
                         }
                     }
+                    if (busy && audio == null && ctl == null && jpeg == null) video = recording.pollVideo(this)
                     if (!isAlive) break
-                    val now = SystemClock.elapsedRealtime()
+                    val now = clock()
                     val f = flags
-                    val chunk = audio
                     val vid = video
                     val frame = jpeg
                     val ctlData = ctl
                     when {
-                        chunk != null -> Protocol.writeAudio(out, f, chunk.sampleRate, chunk.captureTimeUs,
-                            now, recordingMs, lastLatencyMs, chunk.pcm)
+                        audio != null -> Protocol.writeAudio(out, f, audio.sampleRate, audio.captureTimeUs,
+                            now, recordingMs, lastLatencyMs, audio.pcm)
                         ctlData != null -> Protocol.writeMessage(out, ctlType, 0, f, now, recordingMs, lastLatencyMs, ctlData)
                         vid != null -> Protocol.writeVideo(out, f, vid.rotation, now, recordingMs, lastLatencyMs,
                             vid.ptsUs, vid.frameFlags, vid.width, vid.height, vid.data)
                         frame != null -> {
                             inFlight.incrementAndGet()
+                            lastFrameAt = now
                             Protocol.writeMessage(out, Protocol.MSG_FRAME, rotation, f, captureMs,
                                 recordingMs, lastLatencyMs, frame)
                         }
@@ -281,77 +411,96 @@ class StreamServer(private val listener: Listener) {
                     lastSentAt = now
                     lastSentFlags = f
                 }
-            } catch (e: Exception) {
-                Log.i(TAG, "writer finished: ${e.message}")
+            } catch (e: Throwable) { // и нехватка памяти: приложение не должно упасть посреди записи
+                Log.i(TAG, "writer finished: $e")
             } finally {
                 closeAndNotify()
             }
         }
 
-        private fun readerLoop() {
+        private fun readerLoop(firstType: Int, firstValue: Long) {
             try {
-                val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
-                while (isAlive) {
-                    val type = input.readInt()
-                    val value = input.readLong()
-                    when (type) {
-                        Protocol.MSG_ACK -> {
-                            if (inFlight.decrementAndGet() < 0) inFlight.set(0)
-                            val latency = (SystemClock.elapsedRealtime() - value).toInt()
-                            lastLatencyMs = latency
-                            listener.onFrameDelivered(latency)
-                            synchronized(lock) { lock.notifyAll() }
-                        }
-                        Protocol.MSG_PING -> Unit
-                        Protocol.MSG_TORCH, Protocol.MSG_PHONE_RECORD, Protocol.MSG_PC_RECORD ->
-                            listener.onCommand(type, value)
-                        Protocol.MSG_OVERLAY_GET -> {
-                            val was = overlayWanted
-                            overlayWanted = value and 1L != 0L
-                            if (!overlayWanted) synchronized(lock) { control.clear() }
-                            listener.onOverlayGet(value, overlayWanted && !was)
-                        }
-                        Protocol.MSG_OVERLAY_SET, Protocol.MSG_OVERLAY_LOGO_SET, Protocol.MSG_OVERLAY_FONT_SET -> {
-                            if (value < 0 || value > Protocol.MAX_UPLOAD) throw IOException("Слишком большие данные: $value")
-                            val data = ByteArray(value.toInt())
-                            input.readFully(data)
-                            listener.onOverlayUpload(type, data)
-                        }
-                        // Неизвестное сообщение от более новой версии — пропускаем, а не рвём связь.
-                        else -> Log.w(TAG, "unknown message $type ignored")
-                    }
-                }
+                handle(firstType, firstValue)
+                while (isAlive) handle(input.readInt(), input.readLong())
             } catch (e: SocketTimeoutException) {
                 Log.i(TAG, "client silent for ${Protocol.READ_TIMEOUT_MS} ms, dropping")
-            } catch (e: Exception) {
-                Log.i(TAG, "reader finished: ${e.message}")
+            } catch (e: Throwable) {
+                Log.i(TAG, "reader finished: $e")
             } finally {
                 closeAndNotify()
             }
         }
 
-        /** @return true, если именно этот вызов закрыл сессию. */
+        private fun handle(type: Int, value: Long) {
+            when (type) {
+                Protocol.MSG_ACK -> {
+                    if (inFlight.decrementAndGet() < 0) inFlight.set(0)
+                    lastLatencyMs = (clock() - value).toInt()
+                    framesShown.incrementAndGet()
+                    wake()
+                }
+                Protocol.MSG_PING -> Unit
+                Protocol.MSG_PC_RESUME -> receivedUs = value
+                Protocol.MSG_TORCH, Protocol.MSG_PHONE_RECORD, Protocol.MSG_PC_RECORD, Protocol.MSG_ZOOM ->
+                    listener.onCommand(id, type, value)
+                Protocol.MSG_OVERLAY_GET -> {
+                    val was = overlayWanted
+                    overlayWanted = value and 1L != 0L
+                    overlayDemo = overlayWanted && value and 2L != 0L
+                    if (!overlayWanted) synchronized(lock) { control.keys.removeAll(OVERLAY_TYPES) }
+                    listener.onOverlayGet(value, overlayWanted && !was)
+                }
+                Protocol.MSG_OVERLAY_SET, Protocol.MSG_OVERLAY_LOGO_SET, Protocol.MSG_OVERLAY_FONT_SET -> {
+                    val limit = if (type == Protocol.MSG_OVERLAY_SET) Protocol.MAX_SETTINGS else Protocol.MAX_UPLOAD
+                    if (value < 0 || value > limit) throw IOException("Слишком большие данные: $value")
+                    listener.onOverlayUpload(type, readData(value.toInt()))
+                }
+                // Неизвестное сообщение от более новой версии — пропускаем, а не рвём связь.
+                else -> Log.w(TAG, "unknown message $type ignored")
+            }
+        }
+
+        /** Память занимаем по мере получения данных, а не по обещанному размеру. */
+        private fun readData(size: Int): ByteArray {
+            val data = ByteArrayOutputStream(min(size, 64 * 1024))
+            val buf = ByteArray(min(size, 64 * 1024).coerceAtLeast(1))
+            while (data.size() < size) {
+                val n = input.read(buf, 0, min(buf.size, size - data.size()))
+                if (n < 0) throw EOFException()
+                data.write(buf, 0, n)
+            }
+            return data.toByteArray()
+        }
+
+        /** @return true, если именно этот вызов закрыл подключение. */
         fun close(): Boolean {
             val closedNow = alive.compareAndSet(true, false)
             try { socket.close() } catch (_: Exception) {}
-            synchronized(lock) { lock.notifyAll() }
+            wake()
             return closedNow
         }
 
         private fun closeAndNotify() {
             if (!close()) return
-            val isCurrent = synchronized(sessionLock) {
-                if (session === this) { session = null; true } else false
+            synchronized(sessionLock) {
+                if (sessions.none { it === this }) return // уже сменён новым подключением или сервер остановлен
+                sessions = sessions.filter { it !== this }
+                forgetRecorder(this)
+                listener.onViewerGone(id)
             }
-            if (isCurrent && running) listener.onClientChanged(null)
         }
     }
 
     companion object {
         private const val TAG = "StreamServer"
-        /** ~4 секунды звука кусками по 40 мс. */
-        private const val MAX_AUDIO_CHUNKS = 100
-        /** ~10 секунд Full HD видео: дальше очередь сбрасывается до ключевого кадра. */
-        private const val MAX_VIDEO_BYTES = 12L * 1024 * 1024
+        /** Планшет, компьютер и пара запасных. */
+        const val MAX_VIEWERS = 4
+        private const val MAX_WAITING = 16
+        private val OVERLAY_TYPES = setOf(Protocol.MSG_OVERLAY, Protocol.MSG_OVERLAY_LOGO, Protocol.MSG_OVERLAY_FONT)
+        /** Столько ждём от нового подключения первого сообщения. */
+        private const val HELLO_TIMEOUT_MS = 3000
+        /** Видео записи ждёт отправки дольше ~1 с: сеть занята, картинка для окон — не чаще 2 раз в секунду. */
+        private const val BUSY_BYTES = 1024L * 1024
+        private const val BUSY_FRAME_INTERVAL_MS = 500L
     }
 }

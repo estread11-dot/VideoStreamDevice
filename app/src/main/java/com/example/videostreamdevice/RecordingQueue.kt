@@ -1,0 +1,153 @@
+package com.example.videostreamdevice
+
+/**
+ * Звук и сжатое видео записи на компьютер, которые ждут отправки.
+ *
+ * Очередь живёт дольше подключения. Если связь пропала, телефон продолжает снимать; подключившись
+ * снова, компьютер сообщает, какой кадр получил последним (MSG_PC_RESUME), и телефон досылает
+ * остальное — в записи нет ни пропуска, ни застывшего кадра. Поэтому здесь хранятся и недавно
+ * отправленные куски: последние из них могли не дойти.
+ *
+ * Получатель один ([attach]); куски достаёт только он — поток старого подключения ничего не заберёт.
+ */
+class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
+
+    class Audio(val captureTimeUs: Long, val sampleRate: Int, val pcm: ByteArray)
+
+    class Video(
+        val ptsUs: Long, val frameFlags: Int, val width: Int, val height: Int, val rotation: Int, val data: ByteArray,
+    ) {
+        val isConfig: Boolean get() = frameFlags and Protocol.VIDEO_CONFIG != 0
+        val isKey: Boolean get() = frameFlags and Protocol.VIDEO_KEY != 0
+    }
+
+    private val audio = ArrayDeque<Audio>()
+    private val video = ArrayDeque<Video>()
+    private val sentAudio = ArrayDeque<Audio>()
+    private val sentVideo = ArrayDeque<Video>()
+    private var sentBytes = 0L
+    /** Последние параметры кодека: с них начинается передача новому подключению. */
+    private var config: Video? = null
+    /** Следующим можно принять только ключевой кадр: без него остальные не раскодировать. */
+    private var needKey = true
+    private var opened = false
+    private var owner: Any? = null
+    /** Номер текущей записи: опоздавшие кадры и остановка прошлой записи новую не заденут. */
+    private var current = 0
+
+    /** Сколько сжатого видео ждёт отправки, байт. */
+    @Volatile var videoBytes = 0L
+        private set
+
+    /** Начать новую запись: остатки прошлой не нужны. @return номер записи. */
+    @Synchronized fun open(): Int {
+        clear()
+        opened = true
+        return ++current
+    }
+
+    /** Запись [id] остановлена: новое не принимается, получателю досылается остаток и отметка конца. */
+    @Synchronized fun finish(id: Int) {
+        if (!opened || id != current) return
+        opened = false
+        if (owner == null) clear()
+        else video.addLast(Video(0, Protocol.VIDEO_END, 0, 0, 0, ByteArray(0)))
+    }
+
+    @Synchronized fun clear() {
+        opened = false
+        owner = null
+        config = null
+        needKey = true
+        audio.clear(); video.clear()
+        sentAudio.clear(); sentVideo.clear()
+        videoBytes = 0; sentBytes = 0
+    }
+
+    @get:Synchronized val isOpen: Boolean get() = opened
+
+    /**
+     * Дальше куски получает [newOwner]. [receivedUs] — время последнего кадра, который у него уже есть
+     * (-1 — неизвестно: программа на компьютере старая или запись только начинается).
+     * @return false — продолжить можно только с нового ключевого кадра, его надо запросить.
+     */
+    @Synchronized fun attach(newOwner: Any, receivedUs: Long = -1): Boolean {
+        owner = newOwner
+        val last = if (receivedUs < 0) -1 else sentVideo.indexOfLast { !it.isConfig && it.ptsUs <= receivedUs }
+        val again = when {
+            receivedUs < 0 -> emptyList()
+            last >= 0 -> sentVideo.drop(last + 1) // продолжаем ровно с места обрыва
+            else -> sentVideo.toList()
+        }
+        for (v in again.asReversed()) if (!v.isConfig) { video.addFirst(v); videoBytes += v.data.size }
+        if (last < 0) while (video.isNotEmpty() && !video.first().isKey) videoBytes -= video.removeFirst().data.size
+        if (last < 0 && video.isEmpty()) needKey = true
+        config?.let { video.addFirst(it); videoBytes += it.data.size }
+        // Немного звука с запасом: лишнее компьютер обрежет по времени.
+        if (receivedUs >= 0) {
+            for (a in sentAudio.asReversed()) if (a.captureTimeUs > receivedUs - 1_000_000) audio.addFirst(a)
+        }
+        sentAudio.clear(); sentVideo.clear(); sentBytes = 0
+        return !needKey
+    }
+
+    /** Связь с получателем пропала: копим до [attach] (а если запись уже остановлена — досылать некому). */
+    @Synchronized fun detach() { if (opened) owner = null else clear() }
+
+    @Synchronized fun offerAudio(a: Audio) {
+        if (!opened) return
+        audio.addLast(a)
+        while (audio.size > MAX_AUDIO_CHUNKS) audio.removeFirst()
+    }
+
+    /** Кадр записи [id]. @return false — очередь переполнилась и опустела: нужен новый ключевой кадр. */
+    @Synchronized fun offerVideo(id: Int, v: Video): Boolean {
+        if (!opened || id != current) return true
+        if (v.isConfig) config = v
+        if (v.isKey) needKey = false
+        if (needKey && !v.isConfig) return true
+        video.addLast(v)
+        videoBytes += v.data.size
+        if (videoBytes <= maxVideoBytes) return true
+        // Выбрасываем самое старое, целыми группами — до следующего ключевого кадра.
+        while (videoBytes > maxVideoBytes * 3 / 4 && video.isNotEmpty()) {
+            do videoBytes -= video.removeFirst().data.size while (video.isNotEmpty() && !video.first().isKey)
+        }
+        sentVideo.clear(); sentBytes = 0 // с места обрыва уже не продолжить
+        config?.let { video.addFirst(it); videoBytes += it.data.size }
+        if (video.any { it.isKey }) return true
+        needKey = true
+        return false
+    }
+
+    @Synchronized fun hasDataFor(who: Any): Boolean = owner === who && (audio.isNotEmpty() || video.isNotEmpty())
+
+    @Synchronized fun pollAudio(who: Any): Audio? {
+        if (owner !== who) return null
+        val a = audio.removeFirstOrNull() ?: return null
+        sentAudio.addLast(a)
+        while (sentAudio.size > SENT_AUDIO_CHUNKS) sentAudio.removeFirst()
+        return a
+    }
+
+    @Synchronized fun pollVideo(who: Any): Video? {
+        if (owner !== who) return null
+        val v = video.removeFirstOrNull() ?: return null
+        videoBytes -= v.data.size
+        if (v.frameFlags and Protocol.VIDEO_END != 0) { clear(); return v }
+        sentVideo.addLast(v)
+        sentBytes += v.data.size
+        while (sentBytes > SENT_VIDEO_BYTES && sentVideo.size > 1) sentBytes -= sentVideo.removeFirst().data.size
+        return v
+    }
+
+    companion object {
+        /** ~20 с Full HD в H.264 и ~30 с в H.265. */
+        const val MAX_VIDEO_BYTES = 24L * 1024 * 1024
+        /** 40 с звука кусками по 40 мс. */
+        private const val MAX_AUDIO_CHUNKS = 1000
+        /** Отправленное хранится несколько секунд: столько может «застрять» в сети при обрыве. */
+        private const val SENT_VIDEO_BYTES = 6L * 1024 * 1024
+        private const val SENT_AUDIO_CHUNKS = 200
+    }
+}

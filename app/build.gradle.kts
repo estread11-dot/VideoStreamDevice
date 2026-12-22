@@ -32,6 +32,9 @@ android {
         viewBinding = true
         buildConfig = true
     }
+
+    // Сетевой сервер телефона проверяется обычными тестами на компьютере: Log и SystemClock там — заглушки.
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 dependencies {

@@ -2,7 +2,9 @@ package com.example.videostreamdevice
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -110,10 +112,36 @@ class ProtocolTest {
             Protocol.FLAG_RECORDING, Protocol.FLAG_AUDIO, Protocol.FLAG_FALLBACK, Protocol.FLAG_TORCH,
             Protocol.FLAG_HAS_FLASH, Protocol.FLAG_RECORDING_STARTING, Protocol.FLAG_ORIENTATION_MISMATCH,
             Protocol.FLAG_REMOTE, Protocol.FLAG_PC_RECORDING, Protocol.FLAG_PC_STARTING, Protocol.FLAG_CAMERA_READY,
-            Protocol.FLAG_H264, Protocol.FLAG_PC_VIDEO, Protocol.FLAG_HEVC,
+            Protocol.FLAG_H264, Protocol.FLAG_PC_VIDEO, Protocol.FLAG_HEVC, Protocol.FLAG_OVERLAY, Protocol.FLAG_SAVING,
+            Protocol.FLAG_PC_RESUME,
         )
         assertEquals(all.size, all.toSet().size)
         all.forEach { assertEquals("single bit: $it", 1, Integer.bitCount(it)) }
         assertEquals(0, all.reduce { a, b -> a and b })
+    }
+
+    @Test
+    fun messageTypesAreDistinct() {
+        val all = listOf(
+            Protocol.MSG_FRAME, Protocol.MSG_STATUS, Protocol.MSG_AUDIO, Protocol.MSG_VIDEO, Protocol.MSG_OVERLAY,
+            Protocol.MSG_OVERLAY_LOGO, Protocol.MSG_OVERLAY_FONT, Protocol.MSG_INFO, Protocol.MSG_NOTICE,
+            Protocol.MSG_ACK, Protocol.MSG_PING, Protocol.MSG_TORCH, Protocol.MSG_PHONE_RECORD, Protocol.MSG_PC_RECORD,
+            Protocol.MSG_OVERLAY_GET, Protocol.MSG_OVERLAY_SET, Protocol.MSG_OVERLAY_LOGO_SET,
+            Protocol.MSG_OVERLAY_FONT_SET, Protocol.MSG_ZOOM, Protocol.MSG_PC_RESUME,
+        )
+        assertEquals(all.size, all.toSet().size)
+        // Начать разговор можно любой командой зрителя, но не сообщением телефона и не запросом браузера.
+        for (t in listOf(Protocol.MSG_PING, Protocol.MSG_ACK, Protocol.MSG_ZOOM)) assertTrue(t in Protocol.VIEWER_TYPES)
+        for (t in listOf(Protocol.MSG_FRAME, Protocol.MSG_NOTICE, 0x47455420)) assertFalse(t in Protocol.VIEWER_TYPES)
+    }
+
+    @Test
+    fun mobileAndVpnAddressesAreNotOffered() {
+        // По адресам мобильной сети и VPN планшет и компьютер подключиться не смогут.
+        for (n in listOf("rmnet_data0", "ccmni1", "v4-rmnet_data2", "clat4", "tun0", "ppp0", "dummy0", "ipsec12"))
+            assertFalse(n, NetUtils.isLocalNetwork(n, "10.1.2.3"))
+        assertFalse(NetUtils.isLocalNetwork("wlan0", "192.0.0.4")) // служебный адрес IPv6-сетей оператора
+        for (n in listOf("wlan0", "swlan0", "ap0", "eth0", "rndis0", "usb0", "softap0", "bt-pan"))
+            assertTrue(n, NetUtils.isLocalNetwork(n, "192.168.43.1"))
     }
 }

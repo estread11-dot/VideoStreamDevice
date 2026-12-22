@@ -11,7 +11,7 @@ import java.net.NetworkInterface
  *
  * Телефон -> зритель (планшет или компьютер):
  *   int  MAGIC
- *   int  type            MSG_FRAME, MSG_STATUS или MSG_AUDIO
+ *   int  type            MSG_FRAME, MSG_STATUS, MSG_AUDIO, MSG_VIDEO, MSG_OVERLAY*, MSG_INFO или MSG_NOTICE
  *   int  rotation        MSG_FRAME: на сколько градусов по часовой повернуть JPEG, чтобы он стал
  *                        таким, как в записи; MSG_AUDIO: частота дискретизации, Гц
  *   int  flags           FLAG_*
@@ -35,7 +35,16 @@ import java.net.NetworkInterface
  * MSG_OVERLAY (настройки и список шрифтов в JSON) при каждом изменении, а также логотип (MSG_OVERLAY_LOGO)
  * и свой шрифт (MSG_OVERLAY_FONT). Планшет надписи не запрашивает и таких сообщений не получает.
  *
- * Телефон держит не более MAX_IN_FLIGHT неподтверждённых кадров. Если сеть
+ * Первым сообщением зритель представляется: пока от него не пришло ни одного сообщения протокола
+ * (обычно MSG_PING), телефон ничего ему не передаёт и зрителем не считает.
+ *
+ * Зрителей может быть несколько (приложение 0.8+), например планшет и компьютер одновременно: каждый
+ * получает картинку в своём темпе. Звук и сжатое видео записи идут только тому, кто её попросил.
+ *
+ * Сведения о телефоне (MSG_INFO) и пояснения (MSG_NOTICE) появились в версии 0.8; более старые
+ * зрители пропускают их, как и любые незнакомые сообщения.
+ *
+ * Телефон держит у каждого зрителя не более MAX_IN_FLIGHT неподтверждённых кадров. Если сеть
  * или зритель не успевают, лишние кадры просто не отправляются: картинка
  * становится реже, но задержка не накапливается. Звук не пропускается.
  */
@@ -55,12 +64,18 @@ object Protocol {
     const val VIDEO_CONFIG = 2
     /** Данные сжаты в H.265 (HEVC), иначе — в H.264. */
     const val VIDEO_HEVC = 4
+    /** Запись остановлена, и всё снятое уже отправлено (данных в сообщении нет). */
+    const val VIDEO_END = 8
     /** Надписи: JSON (UTF-8) — настройки, шрифты, сведения о логотипе. */
     const val MSG_OVERLAY = 6
     /** Логотип (PNG) для окна на компьютере; пустые данные — логотипа нет. */
     const val MSG_OVERLAY_LOGO = 7
     /** Свой шрифт: int длина имени, имя (UTF-8), файл шрифта; пустые данные — шрифта нет. */
     const val MSG_OVERLAY_FONT = 8
+    /** Сведения о телефоне (JSON, UTF-8): заряд, свободное место, увеличение. См. [PhoneInfo]. */
+    const val MSG_INFO = 9
+    /** Пояснение для зрителя (UTF-8), почему его команда не выполнена: «Камера ещё не готова.» */
+    const val MSG_NOTICE = 30
 
     const val MSG_ACK = 10
     const val MSG_PING = 11
@@ -84,8 +99,18 @@ object Protocol {
     const val MSG_OVERLAY_LOGO_SET = 17
     /** Свой шрифт: value — длина данных (0 — удалить), затем int длина имени, имя (UTF-8), файл шрифта. */
     const val MSG_OVERLAY_FONT_SET = 18
+    /** Увеличение камеры: value — кратность × 100 (200 — двукратное). Телефон 0.8+ сообщает возможные
+     *  и текущее значения в MSG_INFO; телефон старой версии команду пропускает. */
+    const val MSG_ZOOM = 19
+    /** Перед «продолжить запись» (MSG_PC_RECORD, действие 2): value — время (ptsUs) последнего кадра видео,
+     *  который уже есть у компьютера. Телефон с FLAG_PC_RESUME дошлёт всё, что снял после него. */
+    const val MSG_PC_RESUME = 20
+    /** Все сообщения зрителя (с запасом для новых версий): с другого «разговор» с телефоном не начинается. */
+    val VIEWER_TYPES = MSG_ACK..29
     /** Наибольший размер данных от зрителя (логотип, шрифт). */
     const val MAX_UPLOAD = 25 * 1024 * 1024
+    /** Наибольший размер настроек надписей (JSON). */
+    const val MAX_SETTINGS = 1024 * 1024
 
     const val FLAG_RECORDING = 1
     const val FLAG_AUDIO = 2
@@ -111,6 +136,11 @@ object Protocol {
     const val FLAG_HEVC = 8192
     /** Телефон понимает MSG_OVERLAY_* (надписи можно настраивать с компьютера). */
     const val FLAG_OVERLAY = 16384
+    /** Запись в память телефона остановлена, файл дописывается (FLAG_RECORDING пока тоже выставлен). */
+    const val FLAG_SAVING = 32768
+    /** Обрыв связи не прерывает запись на компьютер: телефон снимает дальше и досылает снятое
+     *  (MSG_PC_RESUME), а конец записи отмечает VIDEO_END. */
+    const val FLAG_PC_RESUME = 65536
 
     const val MAX_IN_FLIGHT = 2
     const val MAX_PAYLOAD = 8 * 1024 * 1024
@@ -204,19 +234,24 @@ object Protocol {
 }
 
 object NetUtils {
-    /** IPv4-адреса устройства (Wi-Fi, точка доступа). */
+    /** IPv4-адреса устройства в локальной сети (Wi-Fi, точка доступа, кабель), самые вероятные — первыми. */
     fun localIpv4Addresses(): List<String> = try {
         NetworkInterface.getNetworkInterfaces().toList()
             .filter { it.isUp && !it.isLoopback }
-            .flatMap { nif -> nif.inetAddresses.toList().map { nif.name to it } }
-            .filter { it.second is Inet4Address }
-            // Сначала Wi-Fi и точка доступа, мобильные интерфейсы (rmnet) — в конце.
-            .sortedBy { if (it.first.startsWith("wlan") || it.first.startsWith("swlan") || it.first.startsWith("ap")) 0 else 1 }
-            .mapNotNull { it.second.hostAddress }
+            .flatMap { nif -> nif.inetAddresses.toList().filterIsInstance<Inet4Address>().map { nif.name to (it.hostAddress ?: "") } }
+            .filter { (name, address) -> isLocalNetwork(name, address) }
+            .sortedBy { (name, _) -> if (name.startsWith("wlan") || name.startsWith("swlan") || name.startsWith("ap")) 0 else 1 }
+            .map { it.second }
             .distinct()
     } catch (e: Exception) {
         emptyList()
     }
+
+    /** Мобильный интернет, VPN и служебные интерфейсы: по их адресам планшет и компьютер не подключатся. */
+    private val FOREIGN = Regex("rmnet|ccmni|^(v4-|clat|pdp|seth|tun|ppp|ipsec|dummy|lo$)")
+
+    fun isLocalNetwork(interfaceName: String, address: String): Boolean =
+        address.isNotEmpty() && !FOREIGN.containsMatchIn(interfaceName) && !address.startsWith("192.0.0.")
 
     fun formatDuration(ms: Long): String {
         val totalSec = ms / 1000

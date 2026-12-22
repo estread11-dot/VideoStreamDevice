@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Не давать Wi-Fi «засыпать», пока передаётся изображение (WifiLock). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Планшету камера не нужна, поэтому она не обязательна для установки. -->
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
@@ -33,23 +35,28 @@
         <!--
           Экран камеры поворачивается вместе с телефоном (по датчику, даже если
           автоповорот в системе выключен). configChanges: при повороте Activity
-          не пересоздаётся, поэтому начатая запись не прерывается. Ориентация
-          видео задаётся через targetRotation в момент начала записи.
+          не пересоздаётся, поэтому начатая запись не прерывается. То же — при
+          подключении Bluetooth-пульта или клавиатуры, смене языка и размера шрифта.
+          Ориентация видео задаётся через targetRotation в момент начала записи.
         -->
         <activity
             android:name=".CameraActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|touchscreen|uiMode|density|fontScale|fontWeightAdjustment|colorMode|locale|layoutDirection|mcc|mnc"
             android:exported="false"
             android:screenOrientation="fullSensor" />
 
         <activity
             android:name=".OverlaySettingsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|touchscreen"
             android:exported="false"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MonitorActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|touchscreen|uiMode|density|fontScale|fontWeightAdjustment|colorMode|locale|layoutDirection|mcc|mnc"
             android:exported="false"
             android:screenOrientation="fullSensor"
             android:windowSoftInputMode="adjustResize" />

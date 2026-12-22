@@ -84,6 +84,20 @@
             android:layout_height="0dp"
             android:layout_weight="1" />
 
+        <!-- Увеличение: касание — 1×, 2×, 4×; плавно — двумя пальцами по картинке. -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnZoom"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="8dp"
+            android:contentDescription="@string/zoom"
+            android:minWidth="64dp"
+            android:paddingHorizontal="16dp"
+            android:textSize="16sp"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/txtOrientWarn"
             android:layout_width="match_parent"

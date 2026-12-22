@@ -293,6 +293,9 @@ object OverlayStore {
     fun hasLogo(ctx: Context) = logoFile(ctx).exists()
 
     /** Видно ли на кадре хоть что-то. */
+    /** Включена хоть одна надпись, пусть пока и без текста. */
+    fun anyEnabled(): Boolean = settings.let { it.caption.enabled || it.logo.enabled || it.ticker.enabled }
+
     fun anyVisible(ctx: Context): Boolean {
         init(ctx)
         val s = settings

@@ -1,5 +1,6 @@
 package com.example.videostreamdevice
 
+import android.app.Dialog
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -650,7 +651,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
 
     companion object {
         /** Шторка с настройками поверх экрана камеры (камера и трансляция продолжают работать). */
-        fun showSheet(activity: ComponentActivity, picker: OverlayPicker) {
+        fun showSheet(activity: ComponentActivity, picker: OverlayPicker): Dialog {
             val panel = OverlaySettingsPanel(activity, picker)
             val scroll = NestedScrollView(activity).apply { addView(panel.root) }
             val col = LinearLayout(activity).apply {
@@ -665,6 +666,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
             dialog.behavior.skipCollapsed = true
             dialog.setOnDismissListener { panel.close() }
             dialog.show()
+            return dialog
         }
     }
 }

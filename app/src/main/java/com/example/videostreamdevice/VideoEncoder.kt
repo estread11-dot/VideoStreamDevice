@@ -27,6 +27,9 @@ class VideoEncoder(
 ) {
     private var codec: MediaCodec? = null
     @Volatile private var running = false
+    /** Кодировщик сломался (перегрев, его отобрала система): нужен новый. */
+    @Volatile var failed = false
+        private set
     private var drainThread: Thread? = null
 
     // Переиспользуемые буферы для копирования плоскостей.
@@ -39,27 +42,30 @@ class VideoEncoder(
         // H.265 — только аппаратный: программный на телефоне не успеет сжимать Full HD.
         val info = findEncoder(mime, width, height, hardwareOnly = mime == HEVC)
         if (info == null && mime == HEVC) return false
-        // Сначала с профилем получше (High для H.264, Main для H.265); не вышло — как предложит кодировщик.
-        for (withProfile in booleanArrayOf(true, false)) {
+        // Сначала с профилем получше (High для H.264, Main для H.265) и описанием цвета; не вышло —
+        // проще, как предложит кодировщик.
+        for (attempt in 0..2) {
+            val withProfile = attempt < 2
+            val withColor = attempt == 0
             var c: MediaCodec? = null
             try {
                 c = if (info != null) MediaCodec.createByCodecName(info.name) else MediaCodec.createEncoderByType(mime)
-                c.configure(format(c, withProfile), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                c.configure(format(c, withProfile, withColor), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 c.start()
                 codec = c
                 running = true
                 drainThread = thread(name = "vsd-encoder", isDaemon = true) { drainLoop(c) }
-                Log.i(TAG, "encoder ${c.name} $mime ${width}x$height ${bitrate / 1000} kbit/s, profile=$withProfile")
+                Log.i(TAG, "encoder ${c.name} $mime ${width}x$height ${bitrate / 1000} kbit/s, profile=$withProfile, color=$withColor")
                 return true
             } catch (e: Exception) {
-                Log.w(TAG, "encoder $mime ${width}x$height profile=$withProfile", e)
+                Log.w(TAG, "encoder $mime ${width}x$height profile=$withProfile color=$withColor", e)
                 try { c?.release() } catch (_: Exception) {}
             }
         }
         return false
     }
 
-    private fun format(c: MediaCodec, withProfile: Boolean): MediaFormat {
+    private fun format(c: MediaCodec, withProfile: Boolean, withColor: Boolean): MediaFormat {
         val f = MediaFormat.createVideoFormat(mime, width, height)
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
         f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
@@ -67,6 +73,13 @@ class VideoEncoder(
         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // ключевой кадр раз в секунду
         f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)     // без B-кадров: кадры идут по порядку времени
         f.setInteger(MediaFormat.KEY_PRIORITY, 0)         // работа в реальном времени
+        if (withColor) {
+            // Кадры камеры — в полном диапазоне яркости и цветах BT.601 (как JPEG). Без этой пометки
+            // проигрыватели считают диапазон ограниченным: тени и светлые места проваливаются.
+            f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
+            f.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601_PAL)
+            f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+        }
         val caps = try { c.codecInfo.getCapabilitiesForType(mime) } catch (_: Exception) { null }
         try {
             if (caps?.encoderCapabilities?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) == true) {
@@ -100,6 +113,10 @@ class VideoEncoder(
             copyPlanes(image, dst)
             c.queueInputBuffer(index, 0, width * height * 3 / 2, ptsUs, 0)
             true
+        } catch (e: IllegalStateException) { // в том числе MediaCodec.CodecException
+            Log.w(TAG, "encode", e)
+            failed = true
+            false
         } catch (e: Exception) {
             Log.w(TAG, "encode", e)
             false
@@ -111,6 +128,15 @@ class VideoEncoder(
         try {
             codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
         } catch (_: Exception) {}
+    }
+
+    /** Изменить поток на ходу: [scale] — доля от обычного (сеть не успевает — сжимаем сильнее). */
+    fun setBitrateScale(scale: Float) {
+        try {
+            codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, (bitrate * scale).toInt()) })
+        } catch (e: Exception) {
+            Log.w(TAG, "bitrate", e)
+        }
     }
 
     fun stop() {
@@ -230,7 +256,7 @@ class VideoEncoder(
                 }
             }
         } catch (e: Exception) {
-            if (running) Log.w(TAG, "drain", e)
+            if (running) { Log.w(TAG, "drain", e); failed = true }
         }
     }
 
