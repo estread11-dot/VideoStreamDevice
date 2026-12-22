@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Камера → Монитор</string>
+    <string name="mode_camera">Телефон — камера</string>
+    <string name="mode_camera_hint">Задняя камера, запись видео в память, передача изображения на планшет</string>
+    <string name="mode_monitor">Планшет — монитор</string>
+    <string name="mode_monitor_hint">Показывает изображение с телефона на весь экран</string>
+    <string name="main_network_hint">Оба устройства должны быть в одной сети Wi-Fi (интернет не нужен). Можно включить точку доступа на телефоне и подключить к ней планшет.</string>
+    <string name="record_start">Начать запись</string>
+    <string name="record_stop">Остановить запись</string>
+    <string name="record_starting">Запуск…</string>
+    <string name="recording_on_pc">Идёт запись на компьютер</string>
+    <string name="torch">Подсветка</string>
+    <string name="torch_on">Подсветка вкл.</string>
+    <string name="torch_not_lit">Подсветка: не горит!</string>
+    <string name="torch_test">Проверить подсветку</string>
+    <string name="orientation_warning">Телефон повёрнут иначе, чем в начале записи: в видео кадр будет повёрнут. Чтобы снимать в новой ориентации, остановите запись и начните заново.</string>
+    <string name="mirror">Зеркально</string>
+    <string name="disconnect">Отключить</string>
+    <string name="connect">Подключиться</string>
+    <string name="found_phones">Найденные телефоны:</string>
+    <string name="searching">Поиск телефонов в сети…</string>
+    <string name="manual_address">Или введите адрес с экрана телефона</string>
+    <string name="address_hint">например 192.168.1.23</string>
+    <string name="permission_title">Нужен доступ к камере</string>
+    <string name="permission_text">Без разрешения на камеру режим «Телефон — камера» работать не может. Разрешение на микрофон нужно для записи звука; без него видео запишется без звука.</string>
+    <string name="permission_retry">Запросить снова</string>
+    <string name="permission_settings">Открыть настройки</string>
+    <string name="overlay_title">Надписи на видео</string>
+    <string name="overlay_hint">Подпись автора, логотип и бегущая строка поверх видео</string>
+</resources>

@@ -1,0 +1,12 @@
+# В репозитории — LF; скрипты Windows — CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+*.cs  text eol=crlf
+*.jar binary
+*.ttf binary
+*.wav binary
+*.png binary
+*.ico binary

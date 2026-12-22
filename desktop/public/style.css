@@ -1,0 +1,168 @@
+:root {
+  color-scheme: dark;
+  --bg: #000;
+  --text: #f2f2f2;
+  --muted: #9aa0a6;
+  --accent: #1e88e5;
+  --rec: #e53935;
+  --warn: #ffb300;
+  --panel: rgba(0, 0, 0, 0.6);
+  --card: #15171a;
+  --border: #2a2d31;
+  --torch: #ffc94d;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 15px/1.45 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+[hidden] { display: none !important; }
+
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+body.idle-cursor { cursor: none; }
+
+#recFrame { position: fixed; inset: 0; border: 6px solid var(--rec); pointer-events: none; }
+#recBadge { position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+  background: var(--rec); color: #fff; font-weight: 700; font-size: 20px; white-space: nowrap;
+  padding: 4px 14px; border-radius: 6px; pointer-events: none; font-variant-numeric: tabular-nums; }
+#orientWarn { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); width: max-content;
+  max-width: min(90vw, 640px); text-align: center; background: var(--panel); color: var(--warn);
+  padding: 10px 14px; border-radius: 10px; pointer-events: none; }
+#toast { position: fixed; top: 16px; right: 16px; max-width: min(92vw, 520px); background: #1d2126;
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; gap: 10px;
+  align-items: center; flex-wrap: wrap; box-shadow: 0 6px 24px rgba(0,0,0,.5); user-select: text; }
+#toast.error { border-color: var(--warn); color: var(--warn); }
+#notice { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  max-width: min(90vw, 640px); text-align: center; white-space: pre-line;
+  background: var(--panel); color: var(--warn); font-size: 22px; padding: 16px 20px; border-radius: 10px;
+  pointer-events: none; }
+
+#bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px;
+  display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75)); transition: opacity .25s; }
+#bar.faded { opacity: 0; pointer-events: none; }
+#status { flex: 1 1 320px; background: var(--panel); padding: 8px 12px; border-radius: 8px;
+  font-variant-numeric: tabular-nums; }
+.controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+button { font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 20px;
+  padding: 9px 18px; cursor: pointer; }
+button:hover { filter: brightness(1.1); }
+button:focus-visible, input:focus-visible { outline: 2px solid #90caf9; outline-offset: 2px; }
+button.secondary { background: #3a3f47; }
+button:disabled { opacity: .5; cursor: default; filter: none; }
+button.link { background: none; color: #90caf9; padding: 4px 6px; border-radius: 6px; }
+button.link:hover { text-decoration: underline; }
+
+button.torch { display: inline-flex; align-items: center; gap: 6px; background: #3a3f47; }
+button.torch svg { width: 18px; height: 18px; fill: currentColor; }
+button.torch.on { background: var(--torch); color: #000; }
+
+#recGroup { display: inline-flex; gap: 8px; align-items: center; }
+.segmented { display: inline-flex; background: var(--panel); border-radius: 20px; padding: 3px; }
+.segmented button { background: none; padding: 6px 12px; border-radius: 16px; color: #ddd; }
+.segmented button[aria-checked="true"] { background: #fff; color: #000; }
+.segmented button:disabled { opacity: .45; }
+button.rec { background: var(--rec); font-weight: 600; }
+button.rec.active { background: #fff; color: var(--rec); }
+
+#pcPanel, #oldPhone { flex-basis: 100%; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  background: var(--panel); padding: 6px 12px; border-radius: 8px; font-size: 13px; }
+#pcDir { font-weight: 600; word-break: break-all; }
+#pcOnly { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#pcOptions { flex-basis: 100%; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#codecGroup { display: inline-flex; gap: 8px; align-items: center; }
+#pcHint { flex-basis: 100%; }
+.optLabel { color: #ddd; }
+.segmented.small button { padding: 3px 10px; font-size: 13px; }
+.recLabel { color: #ddd; font-size: 14px; }
+
+.toggle { display: inline-flex; align-items: center; gap: 8px; background: var(--panel);
+  padding: 7px 12px; border-radius: 20px; cursor: pointer; }
+.toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.toggle .track { width: 40px; height: 22px; border-radius: 11px; background: #555; position: relative; transition: background .2s; }
+.toggle .thumb { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .2s; }
+.toggle input:checked + .track { background: var(--accent); }
+.toggle input:checked + .track .thumb { left: 21px; }
+.toggle input:focus-visible + .track { outline: 2px solid #90caf9; outline-offset: 2px; }
+
+#connect { position: fixed; inset: 0; overflow: auto; display: flex; align-items: flex-start; justify-content: center;
+  padding: 40px 16px; background: var(--bg); user-select: text; }
+.card { width: 100%; max-width: 560px; background: var(--card); border: 1px solid var(--border);
+  border-radius: 14px; padding: 24px 28px; }
+h1 { margin: 0 0 8px; font-size: 26px; font-weight: 600; }
+h2 { margin: 24px 0 8px; font-size: 16px; font-weight: 600; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; margin-top: 20px; }
+.warn { color: var(--warn); min-height: 1.45em; margin: 8px 0 0; }
+
+#phones { display: flex; flex-direction: column; gap: 8px; }
+#phones button { text-align: left; border-radius: 10px; padding: 10px 14px; }
+#phones button small { display: block; opacity: .8; }
+
+#manual { display: flex; gap: 10px; }
+#manual input { flex: 1; min-width: 0; font: inherit; color: var(--text); background: #0d0e10;
+  border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; }
+
+/* ---------------- Панель «Надписи на видео» ---------------- */
+:root { --ov-w: 400px; }
+button.ovOpen { display: inline-flex; align-items: center; gap: 6px; }
+button.ovOpen svg { width: 18px; height: 18px; fill: currentColor; }
+button.ovOpen.on { background: #fff; color: #000; }
+body.ov-open #view { width: calc(100% - var(--ov-w)); }
+body.ov-open #bar, body.ov-open #recFrame { right: var(--ov-w); }
+body.ov-open #toast { right: calc(var(--ov-w) + 16px); }
+body.ov-open #connect { right: var(--ov-w); }
+#offlineTicker { margin-top: 8px; }
+body.ov-open #recBadge, body.ov-open #orientWarn, body.ov-open #notice { left: calc((100% - var(--ov-w)) / 2); }
+#ovPanel { position: fixed; top: 0; right: 0; bottom: 0; width: var(--ov-w); max-width: 100vw; z-index: 5;
+  background: var(--card); border-left: 1px solid var(--border); overflow-y: auto; user-select: text;
+  padding: 0 16px 40px; font-size: 14px; }
+.ovHeader { position: sticky; top: 0; z-index: 2; background: var(--card); display: flex; align-items: center;
+  justify-content: space-between; padding: 14px 0 10px; border-bottom: 1px solid var(--border); }
+.ovHeader h2 { margin: 0; font-size: 18px; }
+.ovHeader .link { font-size: 18px; color: #ddd; }
+.ovStatus { color: #cfd3d7; margin: 12px 0 0; }
+.ovWarn { color: var(--warn); margin: 10px 0 0; }
+.ovFields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.ovFields:disabled { opacity: .55; }
+.ovSection { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
+.ovSecHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ovSecHead h3 { margin: 0; font-size: 16px; }
+.ovSecHead .toggle { background: none; padding: 0; }
+.ovSecBody { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.ovSub { display: flex; flex-direction: column; gap: 10px; padding-left: 12px; border-left: 2px solid var(--border); }
+.ovField { display: flex; flex-direction: column; gap: 4px; color: #ddd; }
+.ovField b { font-weight: 600; color: #fff; }
+.ovField textarea, .ovNum { font: inherit; color: var(--text); background: #0d0e10; border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; resize: vertical; user-select: text; }
+.ovNum { width: 120px; }
+.ovField input[type=range] { width: 100%; accent-color: var(--accent); }
+.ovRow { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.ovToggle { background: none; padding: 2px 0; gap: 10px; }
+.ovSeg { flex-wrap: wrap; align-self: flex-start; }
+.ovAnchors { display: grid; grid-template-columns: repeat(3, 48px); gap: 4px; }
+.ovAnchors button { background: #262a2f; color: #ddd; border-radius: 8px; padding: 6px 0; font-size: 18px; }
+.ovAnchors button[aria-checked="true"] { background: var(--accent); color: #fff; }
+.ovSwatches { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.ovSwatch { width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 1px solid #777; }
+.ovSwatch[aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: 1px; }
+.ovSwatches input[type=color] { width: 34px; height: 28px; padding: 0; border: 1px solid #777; border-radius: 6px; background: none; cursor: pointer; }
+.ovFontPick { position: relative; }
+.ovFontBtn { background: #262a2f; color: #fff; border-radius: 8px; text-align: left; font-size: 16px; }
+.ovFontList { position: absolute; top: 100%; left: 0; right: 0; z-index: 3; max-height: 360px; overflow-y: auto;
+  background: #1d2126; border: 1px solid var(--border); border-radius: 10px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.6); }
+.ovFontItem { display: block; width: 100%; text-align: left; background: none; border-radius: 6px; padding: 6px 10px; }
+.ovFontItem:hover, .ovFontItem[aria-selected="true"] { background: #2c3238; }
+.ovFontName { display: block; font-size: 20px; color: #fff; }
+.ovFontItem small { color: var(--muted); }
+.ovLogoRow { display: flex; gap: 12px; align-items: center; }
+.ovLogoImg { width: 96px; height: 64px; object-fit: contain; background: repeating-conic-gradient(#3a3a3a 0 25%, #2a2a2a 0 50%) 50% / 16px 16px;
+  border-radius: 8px; }
+.ovLogoBtns { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.ovLogoBtns.ovRow { flex-direction: row; }
+.ovNote { font-size: 12px; margin: 0; }
+.ovFileName { margin: 4px 0; word-break: break-all; }
+.ovRecent { display: flex; flex-direction: column; align-items: flex-start; }
+.ovRecentItem { font-size: 13px; padding: 2px 4px; }
+#ovPanel progress { width: 100%; }
+@media (max-width: 900px) { :root { --ov-w: 340px; } }

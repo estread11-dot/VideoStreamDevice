@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Монитор камеры</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <meta name="theme-color" content="#000000">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div id="recFrame" hidden></div>
+  <div id="recBadge" hidden></div>
+  <div id="orientWarn" hidden>Телефон повёрнут иначе, чем в начале записи: в видео кадр будет повёрнут.
+    Чтобы снимать в новой ориентации, остановите запись и начните заново.</div>
+  <div id="notice" hidden></div>
+  <div id="toast" hidden>
+    <span id="toastText"></span>
+    <button id="toastShow" class="link" hidden>Показать в папке</button>
+    <button id="toastClose" class="link" aria-label="Закрыть">✕</button>
+  </div>
+
+  <div id="bar" hidden>
+    <div id="status">—</div>
+    <div class="controls">
+      <button id="btnTorch" class="torch" hidden title="Включить или выключить подсветку (клавиша L)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v3H6zm0 5v1l2 3v11h8V11l2-3V7zm6 8.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>
+        <span>Подсветка</span>
+      </button>
+      <div id="recGroup" hidden>
+        <span class="recLabel">Куда записывать:</span>
+        <div class="segmented" role="radiogroup" aria-label="Куда записывать">
+          <button type="button" data-dest="phone" role="radio">На телефон</button>
+          <button type="button" data-dest="pc" role="radio">На компьютер</button>
+        </div>
+        <button id="btnRec" class="rec" title="Начать или остановить запись (клавиша R)">● Начать запись</button>
+      </div>
+      <label class="toggle" title="Клавиша M">
+        <input type="checkbox" id="mirror">
+        <span class="track"><span class="thumb"></span></span>
+        Зеркально
+      </label>
+      <button id="btnOverlay" class="secondary ovOpen" hidden title="Подпись, логотип и бегущая строка поверх видео">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v3h5.5v12h3V7H19V4z"/></svg>
+        <span>Надписи</span>
+      </button>
+      <button id="btnFull" title="Во весь экран (клавиша F или двойной щелчок)">Во весь экран</button>
+      <button id="btnDisconnect" class="secondary">Отключить</button>
+    </div>
+    <!-- Где окажется видео: зависит от выбора «На телефон / На компьютер». -->
+    <div id="pcPanel" hidden>
+      <span id="destInfo"></span>
+      <span id="pcOnly">
+        <b id="pcDir"></b>
+        <button id="btnOpenDir" class="link">Открыть папку</button>
+        <button id="btnChangeDir" class="link">Изменить…</button>
+        <span id="pcFfmpeg" class="muted"></span>
+        <button id="btnFfmpeg" class="link" hidden>Указать ffmpeg.exe…</button>
+      </span>
+      <!-- Качество и сжатие записи на компьютер (телефон с приложением 0.6+ сжимает видео сам). -->
+      <span id="pcOptions" hidden>
+        <span class="optLabel">Качество:</span>
+        <span class="segmented small" role="radiogroup" aria-label="Качество записи на компьютер">
+          <button type="button" data-quality="720" role="radio">720p</button>
+          <button type="button" data-quality="1080" role="radio">Full HD 1080p</button>
+        </span>
+        <span id="codecGroup">
+          <span class="optLabel">Сжатие:</span>
+          <span class="segmented small" role="radiogroup" aria-label="Сжатие видео">
+            <button type="button" data-codec="h264" role="radio" title="Открывается любым проигрывателем">H.264</button>
+            <button type="button" data-codec="hevc" role="radio" title="Файл примерно на 40 % меньше при том же качестве">H.265</button>
+          </span>
+        </span>
+        <span id="pcSize" class="muted"></span>
+      </span>
+      <span id="pcHint" class="muted" hidden></span>
+    </div>
+    <div id="oldPhone" class="muted" hidden>Чтобы управлять подсветкой и записью отсюда, обновите приложение на телефоне до версии 0.2.</div>
+  </div>
+
+  <aside id="ovPanel" hidden aria-label="Надписи на видео">
+    <header class="ovHeader">
+      <h2>Надписи на видео</h2>
+      <button id="ovClose" class="link" type="button" aria-label="Закрыть панель">✕</button>
+    </header>
+    <div id="ovBody"></div>
+  </aside>
+
+  <main id="connect">
+    <div class="card">
+      <h1>Монитор камеры</h1>
+      <p class="muted">Показывает изображение с телефона, на котором открыт режим «Телефон — камера».
+        Компьютер и телефон должны быть в одной сети Wi-Fi.</p>
+      <p id="connectState" class="warn"></p>
+
+      <h2>Найденные телефоны</h2>
+      <p id="searching" class="muted">Поиск телефонов в сети…</p>
+      <div id="phones"></div>
+
+      <h2>Или введите адрес с экрана телефона</h2>
+      <form id="manual" autocomplete="off">
+        <input id="host" type="text" inputmode="decimal" placeholder="например 192.168.1.23" spellcheck="false">
+        <button type="submit">Подключиться</button>
+      </form>
+      <div id="offlineTicker" hidden>
+        <h2>Готовое видео</h2>
+        <p class="muted">Бегущую строку можно добавить в уже записанный файл и без телефона — с последними настройками надписей.</p>
+        <button id="btnTickerOffline" class="secondary" type="button">Бегущая строка в готовое видео…</button>
+      </div>
+      <p class="muted small" id="about"></p>
+    </div>
+  </main>
+
+  <script src="app.js"></script>
+  <script src="overlay.js"></script>
+</body>
+</html>

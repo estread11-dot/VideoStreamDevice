@@ -1,0 +1,13 @@
+{
+  "name": "video-stream-monitor",
+  "version": "1.3.0",
+  "private": true,
+  "description": "Монитор камеры для Windows: изображение с телефона (VideoStreamDevice) на компьютере",
+  "main": "server.js",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test \"test/*.test.js\"",
+    "icons": "node tools/make-icons.js"
+  }
+}

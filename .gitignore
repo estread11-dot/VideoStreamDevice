@@ -1,0 +1,21 @@
+# Сборка
+.gradle/
+.kotlin/
+build/
+dist/
+captures/
+
+# Настройки этого компьютера
+local.properties
+.idea/
+*.iml
+.claude/
+
+# Ключи подписи
+*.jks
+*.keystore
+keystore.properties
+
+# Личные рабочие файлы
+backup/
+ЗАДАНИЕ_ДЛЯ_ИИ.md
