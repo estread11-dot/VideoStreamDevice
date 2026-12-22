@@ -139,32 +139,45 @@ class Discovery extends EventEmitter {
 
   _openSocket(port, unicast) {
     const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-    const entry = { sock, unicast, ready: false };
+    const entry = { sock, unicast, ready: false, asking: false };
     sock.on('error', () => { try { sock.close(); } catch { /* ignore */ } entry.ready = false; });
     sock.on('message', (msg, rinfo) => this._onMessage(msg, rinfo));
     sock.bind(port, () => {
       entry.ready = true;
       try { sock.setMulticastTTL(255); } catch { /* ignore */ }
-      if (port === MDNS_PORT) {
-        for (const addr of ipv4Interfaces()) {
-          try { sock.addMembership(MDNS_ADDR, addr); } catch { /* интерфейс без multicast */ }
-        }
-      }
+      if (!unicast) for (const addr of ipv4Interfaces()) this._join(entry, addr);
     });
     this.sockets.push(entry);
   }
 
+  /** Слушать ответы, которые телефон отправляет сразу всем, на этом сетевом адаптере. */
+  _join(entry, addr) {
+    try { entry.sock.addMembership(MDNS_ADDR, addr); } catch { /* уже слушаем, или адаптер без multicast */ }
+  }
+
   _query() {
     const ifaces = ipv4Interfaces();
-    for (const s of this.sockets) {
-      if (!s.ready) continue;
-      const q = buildQuery(s.unicast);
+    return Promise.all(this.sockets.map((s) => this._ask(s, ifaces)));
+  }
+
+  /**
+   * Отправить запрос через каждый сетевой адаптер. Адаптер выбирается для всего сокета, а сам пакет уходит чуть
+   * позже вызова send(). Поэтому к следующему адаптеру переходим, только когда пакет отправлен: иначе все запросы
+   * ушли бы через последний — нередко это VPN или виртуальный адаптер, и телефон не находился бы.
+   */
+  async _ask(entry, ifaces) {
+    if (!entry.ready || entry.asking) return;
+    entry.asking = true;
+    try {
+      const q = buildQuery(entry.unicast);
       for (const addr of ifaces) {
-        try {
-          s.sock.setMulticastInterface(addr);
-          s.sock.send(q, MDNS_PORT, MDNS_ADDR);
-        } catch { /* ignore */ }
+        if (!entry.unicast) this._join(entry, addr); // Wi-Fi могли включить уже после запуска программы
+        try { entry.sock.setMulticastInterface(addr); } catch { continue; } // адаптер только что отключился
+        await new Promise((resolve) => entry.sock.send(q, MDNS_PORT, MDNS_ADDR, resolve));
+        if (!this.sockets.includes(entry)) return; // пока пакет отправлялся, поиск остановили
       }
+    } catch { /* сокет закрылся */ } finally {
+      entry.asking = false;
     }
   }
 
