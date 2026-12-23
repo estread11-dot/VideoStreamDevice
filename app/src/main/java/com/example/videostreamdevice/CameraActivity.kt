@@ -2284,8 +2284,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     private lateinit var access: ViewerAccess
     private val guestPrompt = GuestPrompt(this, onShow = { setDimmed(false) }) { guest, allow ->
         if (allow) server.allowGuest(guest.id)
-        else {
-            server.denyGuest(guest.id)
+        else if (server.denyGuest(guest.id)) {
             showMessage("Подключение отклонено. Чтобы телефон спросил снова, закройте камеру и откройте её ещё раз.", hideAfterMs = 10_000)
         }
     }

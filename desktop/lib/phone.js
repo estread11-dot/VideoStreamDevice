@@ -159,7 +159,7 @@ class PhoneLink extends EventEmitter {
     const state = flags & FLAG_DENIED ? 'refused' : 'approval';
     const detail = state === 'refused'
       ? 'На телефоне отклонили подключение этого компьютера. Чтобы телефон спросил снова, закройте на нём камеру и откройте её ещё раз.'
-      : 'Разрешите подключение на телефоне: на его экране появился вопрос.';
+      : `Разрешите подключение на телефоне: на его экране появился вопрос об устройстве «${this.hello.split('\n')[1] || this.host}».`;
     if (this.state !== state) this._setState(state, detail);
   }
 

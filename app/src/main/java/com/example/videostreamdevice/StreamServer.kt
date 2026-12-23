@@ -64,7 +64,7 @@ class StreamServer(
         fun onOverlayUpload(type: Int, data: ByteArray)
         /** Подключается незнакомое устройство: решает человек, ответ — [allowGuest] или [denyGuest]. */
         fun onGuestAsks(guest: Guest)
-        /** Гость отключился, не дождавшись ответа. */
+        /** Спрашивать об этом госте больше незачем: он отключился или его узнали. */
         fun onGuestGone(id: Int)
     }
 
@@ -211,18 +211,21 @@ class StreamServer(
         }
     }
 
-    /** Человек отказал. Связь не рвём: иначе устройство подключалось бы снова и снова. */
-    fun denyGuest(id: Int) {
-        synchronized(sessionLock) {
-            val s = guests.firstOrNull { it.id == id } ?: return
-            access?.deny(s.deviceId, s.address)
-            s.refuse()
-        }
+    /**
+     * Человек отказал. Связь не рвём: иначе устройство подключалось бы снова и снова.
+     * @return false — отказывать уже некому: гость ушёл или его успели узнать
+     */
+    fun denyGuest(id: Int): Boolean = synchronized(sessionLock) {
+        val s = guests.firstOrNull { it.id == id } ?: return false
+        access?.deny(s.deviceId, s.address)
+        s.refuse()
+        true
     }
 
     /** Под [sessionLock]: гость становится зрителем. */
     private fun admit(s: ClientSession) {
         guests = guests.filter { it !== s }
+        if (s.asking) listener.onGuestGone(s.id) // представился, когда вопрос о нём уже был на экране
         adopt(s)
         s.wake()
     }
@@ -410,13 +413,19 @@ class StreamServer(
         @Volatile private var guestFlags = Protocol.FLAG_HELLO or Protocol.FLAG_GUEST
         private val since = clock()
         private val undecided: Boolean get() = !allowed && guestFlags and (Protocol.FLAG_ASKING or Protocol.FLAG_DENIED) == 0
+        val asking: Boolean get() = guestFlags and Protocol.FLAG_ASKING != 0
+        /** Пояснение для программы старой версии и когда оно отправлено. */
+        @Volatile private var said = ""
+        @Volatile private var saidAt = 0L
 
         /** Что зрителю можно знать о телефоне. */
         private val visibleFlags: Int get() = when {
-            !allowed -> guestFlags
+            // Программы старых версий без этих двух флагов советуют обновить приложение на телефоне.
+            !allowed -> if (deviceId.isEmpty() && !undecided) guestFlags or Protocol.FLAG_REMOTE or Protocol.FLAG_H264 else guestFlags
             access != null -> flags or Protocol.FLAG_HELLO
             else -> flags
         }
+        private val visibleRecordingMs: Long get() = if (allowed) recordingMs else 0
 
         fun sameDevice(o: ClientSession) =
             if (deviceId.isNotEmpty() && o.deviceId.isNotEmpty()) deviceId == o.deviceId else address == o.address
@@ -436,7 +445,10 @@ class StreamServer(
 
         /** Новая программа покажет своё пояснение по флагам, старой его нужно прислать. */
         private fun tell(text: String) {
-            if (deviceId.isEmpty()) offerControl(Protocol.MSG_NOTICE, text.toByteArray(Charsets.UTF_8)) else wake()
+            if (deviceId.isNotEmpty()) { wake(); return }
+            said = text
+            saidAt = clock()
+            offerControl(Protocol.MSG_NOTICE, text.toByteArray(Charsets.UTF_8))
         }
 
         /** @param firstType, firstValue первое сообщение зрителя — оно уже прочитано. */
@@ -474,6 +486,8 @@ class StreamServer(
             try {
                 while (isAlive) {
                     if (undecided && clock() - since > HELLO_WAIT_MS) synchronized(sessionLock) { decide(this) }
+                    // Старая программа показывает пояснение недолго, а ждать человека приходится и дольше.
+                    if (!allowed && said.isNotEmpty() && clock() - saidAt > SAY_AGAIN_MS) tell(said)
                     var jpeg: ByteArray? = null
                     var rotation = 0
                     var captureMs = 0L
@@ -514,7 +528,7 @@ class StreamServer(
                     when {
                         audio != null -> Protocol.writeAudio(out, f, audio.sampleRate, audio.captureTimeUs,
                             now, recordingMs, lastLatencyMs, audio.pcm)
-                        ctlData != null -> Protocol.writeMessage(out, ctlType, 0, f, now, recordingMs, lastLatencyMs, ctlData)
+                        ctlData != null -> Protocol.writeMessage(out, ctlType, 0, f, now, visibleRecordingMs, lastLatencyMs, ctlData)
                         vid != null -> Protocol.writeVideo(out, f, vid.rotation, now, recordingMs, lastLatencyMs,
                             vid.ptsUs, vid.frameFlags, vid.width, vid.height, vid.data)
                         frame != null -> {
@@ -527,7 +541,7 @@ class StreamServer(
                             // Нет кадров (камера запускается / зритель не успевает) или изменилось
                             // состояние — сообщаем его, чтобы зритель знал, что связь жива.
                             Protocol.writeMessage(out, Protocol.MSG_STATUS, 0, f, now,
-                                if (allowed) recordingMs else 0, lastLatencyMs, null)
+                                visibleRecordingMs, lastLatencyMs, null)
                         else -> continue
                     }
                     lastSentAt = now
@@ -640,7 +654,8 @@ class StreamServer(
         private const val MAX_WAITING = 16
         private const val MAX_GUESTS = 8
         /** Столько ждём, что гость представится; потом считаем его программу старой. */
-        private const val HELLO_WAIT_MS = 1500L
+        private const val HELLO_WAIT_MS = 2500L
+        private const val SAY_AGAIN_MS = 10_000L
         private val DATA_TYPES = setOf(Protocol.MSG_OVERLAY_SET, Protocol.MSG_OVERLAY_LOGO_SET, Protocol.MSG_OVERLAY_FONT_SET)
         private val OVERLAY_TYPES = setOf(Protocol.MSG_OVERLAY, Protocol.MSG_OVERLAY_LOGO, Protocol.MSG_OVERLAY_FONT)
         /** Столько ждём от нового подключения первого сообщения. */

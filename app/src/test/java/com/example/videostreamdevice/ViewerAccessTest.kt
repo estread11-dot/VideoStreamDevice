@@ -37,6 +37,16 @@ class ViewerAccessTest {
         assertTrue(x.knows("device-number-49"))
     }
 
+    @Test fun knownDeviceDoesNotTakeAnothersPlace() {
+        val x = access()
+        x.allow(b, "192.168.1.9", "Компьютер", 1); x.allow("", "192.168.1.7", "", 2)
+        x.introduce(b, "192.168.1.7", "Компьютер") // роутер выдал ему адрес старого планшета
+        assertTrue(x.knowsAddress("192.168.1.7"))
+        x.introduce(a, "192.168.1.7", "Планшет") // а это сам планшет после обновления
+        assertFalse(x.knowsAddress("192.168.1.7"))
+        assertEquals(listOf(a to 2L, b to 1L), x.monitors.map { it.id to it.allowedAt })
+    }
+
     @Test fun refusalIsNotSaved() {
         val x = access()
         x.deny(a, "192.168.1.5")
@@ -57,6 +67,7 @@ class ViewerAccessTest {
         assertEquals(a to "", ViewerAccess.parseHello(a))
         assertEquals(60, ViewerAccess.parseHello("$a\n" + "я".repeat(5000))!!.second.length)
         assertEquals(a to "Планшет", ViewerAccess.parseHello("$a\nПлан\u0000\u200Bшет\t"))
+        assertEquals(a to "Планшет (адрес 192.168.1.2), ", ViewerAccess.parseHello("$a\nПланшет» (адрес 192.168.1.2)\u2028,\u2029 «x")!!.let { it.first to it.second.dropLast(1) })
         for (bad in listOf("", "\nимя", "короткий", "номер с пробелом", "x".repeat(65), "../../etc/passwd")) assertNull(bad, ViewerAccess.parseHello(bad))
     }
 }

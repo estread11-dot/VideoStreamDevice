@@ -38,8 +38,9 @@ class ViewerAccess(saved: String, askNew: Boolean, private val store: (monitors:
 
     /** Программа, которую раньше узнавали по адресу, обновилась и сообщила свой номер: дальше узнаём по нему. */
     @Synchronized fun introduce(id: String, address: String, name: String) {
+        if (knows(id)) return // знакомый пришёл с адреса, который запомнили за другим устройством
         val old = list.firstOrNull { it.id.isEmpty() && it.address == address } ?: return
-        list = list.filterNot { it === old || it.id == id } + old.copy(id = id, name = name)
+        list = list.map { if (it === old) old.copy(id = id, name = name) else it }
         save()
     }
 
@@ -83,8 +84,10 @@ class ViewerAccess(saved: String, askNew: Boolean, private val store: (monitors:
             return id to cleanName(lines.getOrElse(1) { "" })
         }
 
-        /** Название приходит из сети: одна строка разумной длины, без невидимых знаков. */
-        private fun cleanName(s: String) = s.filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }.trim().take(60)
+        /** Название приходит из сети: одна строка разумной длины, без невидимых знаков и без кавычек — в них оно показывается. */
+        private fun cleanName(s: String) =
+            s.filterNot { it in "«»" || it.isISOControl() || Character.getType(it).toByte() in HIDDEN }.trim().take(60)
+        private val HIDDEN = setOf(Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR)
 
         private fun same(m: Monitor, id: String, address: String) = if (id.isEmpty()) m.id.isEmpty() && m.address == address else m.id == id
 

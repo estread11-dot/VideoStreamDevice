@@ -145,7 +145,7 @@ class MonitorActivity : AppCompatActivity() {
             }
         })
 
-        binding.txtTabletInfo.text = "Это устройство: ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"
+        binding.txtTabletInfo.text = "Это устройство: ${deviceName(this)}, Android ${Build.VERSION.RELEASE}"
         updateUi()
     }
 
@@ -247,7 +247,7 @@ class MonitorActivity : AppCompatActivity() {
     /** Как это устройство представляется телефону: номер придумываем один раз, название — то же, что внизу экрана подключения. */
     private fun hello(): String {
         val id = prefs.getString(KEY_ID, null) ?: UUID.randomUUID().toString().also { prefs.edit { putString(KEY_ID, it) } }
-        return "$id\n${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+        return "$id\n${deviceName(this)}"
     }
 
     private var clientGen = 0

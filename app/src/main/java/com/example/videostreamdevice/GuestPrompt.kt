@@ -48,10 +48,12 @@ class GuestPrompt(
         onShow()
         val who = if (g.name.isEmpty()) "Устройство с адресом ${g.address}" else "«${g.name}» (адрес ${g.address})"
         val old = if (g.name.isEmpty()) " Программа на нём старой версии и не сообщает своего названия." else ""
+        val later = if (g.name.isEmpty()) "Телефон запомнит его адрес и спросит снова, только если адрес сменится."
+            else "Телефон запомнит его и больше не спросит."
         val d = MaterialAlertDialogBuilder(activity)
             .setTitle("Подключить новый монитор?")
             .setMessage("$who хочет видеть изображение с этой камеры и управлять съёмкой.$old\n\n" +
-                "Разрешайте, только если узнаёте это устройство. Телефон запомнит его и больше не спросит.")
+                "Разрешайте, только если узнаёте это устройство. $later")
             .setCancelable(false)
             .setPositiveButton("Разрешить") { _, _ -> done(g, true) }
             .setNegativeButton("Отклонить") { _, _ -> done(g, false) }

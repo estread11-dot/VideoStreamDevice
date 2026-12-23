@@ -226,7 +226,8 @@ class StreamClient(
                     val text = when {
                         h.flags and Protocol.FLAG_DENIED != 0 -> "На телефоне отклонили подключение этого устройства.\n" +
                             "Чтобы телефон спросил снова, закройте на нём камеру и откройте её ещё раз."
-                        h.flags and Protocol.FLAG_ASKING != 0 -> "Разрешите подключение на телефоне: на его экране появился вопрос."
+                        h.flags and Protocol.FLAG_ASKING != 0 -> "Разрешите подключение на телефоне: на его экране появился вопрос\n" +
+                            "об устройстве «${hello.substringAfter('\n')}»."
                         else -> continue // телефон ещё узнаёт, кто мы
                     }
                     if (text != guestSaid) cb.onState(if (h.flags and Protocol.FLAG_DENIED != 0) State.REFUSED else State.WAITING, text)

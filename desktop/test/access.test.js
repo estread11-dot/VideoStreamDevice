@@ -41,6 +41,7 @@ describe('новый монитор', { skip, concurrency: true }, () => {
     const asked = await w.until(() => w.json.find((m) => m.type === 'state' && m.state === 'approval'), 5000, 'approval');
     assert.match(asked.detail, /^Разрешите подключение на телефоне/);
     assert.match(phone.hello.name, /^Компьютер ./);
+    assert.ok(asked.detail.includes(`«${phone.hello.name}»`), 'по этому названию человек узнаёт компьютер в вопросе на телефоне');
     // Пока не разрешили, окно ничего не получает и ничем не управляет.
     w.send({ cmd: 'torch', on: true });
     w.send({ cmd: 'pcRecord', on: true });

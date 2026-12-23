@@ -176,6 +176,23 @@ class StreamServerTest {
         careful.stop()
     }
 
+    /** Знакомый представился с опозданием, когда вопрос о нём уже на экране: вопрос убираем, и отказать ему уже нельзя. */
+    @Test fun lateIntroductionTakesTheQuestionBack() {
+        access.allow(id1, "127.0.0.9", "Планшет", 1)
+        careful.start()
+        val c = Client(2)
+        c.awaitGuest(Protocol.FLAG_GUEST or Protocol.FLAG_ASKING)
+        val guest = asked()
+        val data = "$id1\nПланшет".toByteArray()
+        c.send(Protocol.MSG_HELLO, data.size.toLong(), data)
+        c.awaitGuest(0)
+        assertTrue(log.events.toString(), "left $guest" in log.events)
+        assertFalse(careful.denyGuest(guest))
+        assertEquals(1, careful.viewers().size)
+        assertFalse(access.isDenied(id1, "127.0.0.2"))
+        careful.stop()
+    }
+
     @Test fun allowedDeviceIsRemembered() {
         careful.start()
         val c = device(2, id1)
@@ -212,9 +229,13 @@ class StreamServerTest {
 
     @Test fun oldProgramIsRecognisedByItsAddress() {
         careful.start()
+        careful.recordingMs = 77_000
         val c = device(2, "") // не представляется
         val (h, text) = c.waitFor(Protocol.MSG_NOTICE)
         assertTrue(h.flags and Protocol.FLAG_ASKING != 0)
+        assertEquals("идёт ли запись, гость не знает", 0L, h.recordingMs)
+        assertTrue("старая программа не должна советовать обновить телефон", h.flags and Protocol.FLAG_REMOTE != 0)
+        assertEquals("…но и записывать не предложит", 0, h.flags and Protocol.FLAG_CAMERA_READY)
         assertTrue(String(text).startsWith("Разрешите подключение на телефоне"))
         assertEquals("ask ${asked()} 127.0.0.2 ''", log.events.last())
         careful.allowGuest(asked())
