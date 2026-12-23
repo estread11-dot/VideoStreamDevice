@@ -11,15 +11,16 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn, execFile, execFileSync } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const { acceptUpgrade } = require('./lib/ws');
 const phone = require('./lib/phone');
 const { Discovery } = require('./lib/mdns');
-const { PcRecorder, findFfmpeg } = require('./lib/recorder');
+const { PcRecorder, findFfmpegAsync, recoverFile, unfinishedFiles, inWords } = require('./lib/recorder');
 const ticker = require('./lib/ticker');
+const system = require('./lib/system');
 
 const { PhoneLink, PORT: PHONE_PORT } = phone;
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 function argValue(name, def) {
   const i = process.argv.indexOf(name);
@@ -37,31 +38,35 @@ const OVERLAY_CACHE = path.join(DATA_DIR, 'overlay.json');
 const OVERLAY_FONT_CACHE = path.join(DATA_DIR, 'overlay-font.bin');
 const TICKER_PNG = path.join(DATA_DIR, 'ticker-strip.png');
 const LOG_FILE = path.join(DATA_DIR, 'server.log');
-let defaultRecordDir = process.env.VSD_RECORD_DIR || null;
+// Записи, которые сейчас пишутся: если программу или компьютер выключат, следующий запуск соберёт из них видео.
+const ACTIVE_FILE = path.join(DATA_DIR, 'recording.json');
+// Сообщения о записях, которые остановил не человек: ждут, пока их прочитают и закроют.
+const REPORTS_FILE = path.join(DATA_DIR, 'reports.json');
 
-/** Папка «Видео» пользователя (может быть перенесена, например, в OneDrive) + «Камера-Монитор». */
-function defaultVideosDir() {
-  if (defaultRecordDir) return defaultRecordDir;
-  let videos = path.join(os.homedir(), 'Videos');
-  try {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath('MyVideos')"],
-    { encoding: 'utf8', timeout: 8000, windowsHide: true }).trim();
-    if (out && path.isAbsolute(out)) videos = out;
-  } catch { /* остаётся стандартная папка */ }
-  defaultRecordDir = path.join(videos, 'Камера-Монитор');
-  return defaultRecordDir;
-}
-
-// Когда окно закрыто: через 5 с отпускаем телефон (чтобы мог подключиться планшет),
-// а при запуске с ярлыка через 20 с завершаем сервер.
-const RELEASE_PHONE_MS = 5000;
-const EXIT_IDLE_MS = 20000;
-// Связь с телефоном пропала во время записи на компьютер: ждём столько, потом сохраняем файл.
-const PC_LOST_STOP_MS = 15000;
-const PC_START_TIMEOUT_MS = 5000;
-// Телефон на связи, но перестал сообщать о записи на компьютер (приложение свернули) — сохраняем файл.
-const PC_PHONE_GONE_MS = 6000;
+// Сроки, мс (тесты задают свои, чтобы не ждать по-настоящему).
+const TIMES = {
+  release: 5000,      // окно закрыто: через столько отпускаем телефон…
+  exitIdle: 20000,    // …и завершаем сервер, если его запустили с ярлыка
+  firstWindow: 60000, // окно должно открыться за это время
+  pcStart: 5000,      // телефон не ответил на команду записи
+  // Связь пропала во время записи на компьютер: ждём столько, потом сохраняем файл (телефон ждёт 30 с).
+  pcLost: 25000,
+  // После записи, которую оборвала связь, телефон ещё снимает: если вернётся за это время — скажем остановиться.
+  pcStopOwed: 40000,
+  // Телефон на связи, но перестал сообщать о записи на компьютер (приложение свернули) — сохраняем файл.
+  pcPhoneGone: 6000,
+  pcSlept: 40000,     // компьютер спал дольше, чем телефон его ждёт: продолжать запись уже нечем
+  pcNoVideo: 5000,    // запись идёт, а видео не приходит: предупреждаем…
+  pcNeverVideo: 8000, // …а если не пришло ни одного кадра — останавливаем
+  pcOtherMode: 3000,  // телефон перешёл с видео на картинки
+  // Остаток записи после остановки: сколько ждать, если ничего не приходит (телефон 0.8+ сам отмечает конец), и всего.
+  tailQuiet: 2000,
+  tailQuietMarked: 5000,
+  tailTotal: 60000,
+  disk: 10000,        // как часто смотрим свободное место во время записи
+  silence: undefined, // телефон молчит — связь потеряна (обычный срок — в lib/phone.js)
+  ...JSON.parse(process.env.VSD_TEST_TIMES || '{}'),
+};
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 try { if (fs.statSync(LOG_FILE).size > 1024 * 1024) fs.renameSync(LOG_FILE, LOG_FILE + '.old'); } catch { /* нет файла */ }
@@ -79,15 +84,65 @@ function saveConfig(cfg) {
   try { fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2)); } catch (e) { log('config save failed', e.message); }
 }
 const config = loadConfig();
-const recordDir = () => config.recordDir || defaultVideosDir();
+
+function readList(file) {
+  try {
+    const list = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(list) ? list.filter((x) => x && typeof x === 'object') : [];
+  } catch { return []; }
+}
+function writeList(file, list) {
+  try { fs.writeFileSync(file, JSON.stringify(list)); } catch (e) { log(path.basename(file), 'save failed', e.message); }
+}
+
+/** Время для сроков записи, мс. Не Date.now(): часы компьютера могут перевести посреди записи. */
+const clock = () => performance.now();
+
+/** Есть ли такой файл или папка. Без ожидания на месте: пропавший сетевой диск отвечает через десятки секунд. */
+const exists = (file) => fs.promises.access(file).then(() => true, () => false);
+
+// Работа, которую нельзя бросить на середине: сохранение записей и восстановление прерванных.
+const unfinished = new Set();
+function track(promise) {
+  const p = promise.catch((e) => log('background work', e.stack || e)).finally(() => unfinished.delete(p));
+  unfinished.add(p);
+  return p;
+}
+async function allFinished() {
+  while (unfinished.size) await Promise.all([...unfinished]);
+}
+
+/**
+ * Папка «Видео» может быть перенесена (например, в OneDrive). Сразу её сообщает программа запуска; без неё
+ * спрашиваем Windows — ответ приходит через секунду-другую, до него действует папка с прошлого раза.
+ */
+async function findVideosDir() {
+  if (process.env.VSD_RECORD_DIR) return;
+  const dir = await system.videosFolder();
+  if (dir && dir !== config.videosDir) { config.videosDir = dir; saveConfig(config); }
+}
+const videosKnown = findVideosDir();
+const defaultRecordDir = () => process.env.VSD_RECORD_DIR ||
+  path.join(config.videosDir || path.join(os.homedir(), 'Videos'), 'Камера-Монитор');
+const recordDir = () => config.recordDir || defaultRecordDir();
 
 let ffInfo = null;
+let ffmpegKnown = null; // обещание: FFmpeg найден (или точно известно, что его нет)
+/** Ищет FFmpeg. Первый его запуск бывает долгим (проверка антивирусом), поэтому сервер в это время не стоит. */
+function detectFfmpeg() {
+  ffmpegKnown = findFfmpegAsync(config.ffmpegPath).then((ff) => {
+    ffInfo = ff;
+    log('ffmpeg', ff.ok ? `${ff.version} ${ff.path} (${ff.videoEncoder})` : ff.error);
+    broadcastPc();
+    if (ff.ok) recoverInterrupted();
+    return ff;
+  });
+  return ffmpegKnown;
+}
+/** Что известно о FFmpeg сейчас (сначала дождитесь ffmpegKnown). refresh — поискать ещё раз, тогда ответ — обещание. */
 function ffmpegInfo(refresh) {
-  if (!ffInfo || refresh) {
-    ffInfo = findFfmpeg(config.ffmpegPath);
-    log('ffmpeg', ffInfo.ok ? `${ffInfo.version} ${ffInfo.path} (${ffInfo.videoEncoder})` : ffInfo.error);
-  }
-  return ffInfo;
+  if (refresh) return ffInfo ? detectFfmpeg() : ffmpegKnown;
+  return ffInfo || { ok: false, path: '', error: 'FFmpeg ещё не проверен.' };
 }
 
 /** Может ли Windows сама показать видео H.265 (установлено расширение «Видео HEVC»): true/false/null. */
@@ -106,9 +161,13 @@ function checkHevcPlayback() {
 
 // ---------------- Телефон и поиск ----------------
 
-const link = new PhoneLink();
+const link = new PhoneLink({ silenceMs: TIMES.silence });
 const discovery = new Discovery();
 let lastStatus = null;
+let phoneInfo = null; // последние сведения о телефоне: заряд, место, увеличение (приложение 0.8+)
+
+/** Сведения о телефоне для окна; без полей — неизвестны (нет связи или старое приложение). */
+const phoneInfoMessage = () => ({ ...phoneInfo, type: 'phoneInfo' });
 
 const flagsNow = () => (lastStatus ? lastStatus.flags : 0);
 const has = (flag) => (flagsNow() & flag) !== 0;
@@ -132,21 +191,23 @@ link.on('state', (s) => {
   log('phone', s.state, s.detail);
   if (s.state !== 'connected') lastStatus = null;
   if (s.state !== 'connected') overlayReset();
+  if (s.state !== 'connected' && phoneInfo) { phoneInfo = null; broadcast(phoneInfoMessage()); }
   // Новое подключение: первое состояние телефона отправляем сразу.
   clearTimeout(statusTimer);
   statusTimer = null;
   statusSentFlags = -1;
   broadcast({ type: 'state', ...s });
-  onLinkStateForPc(s.state);
+  pcLinkState(s.state);
 });
 link.on('warning', (text) => broadcast({ type: 'warning', text }));
-link.on('status', (st) => {
+link.on('status', ({ msg, ...st }) => {
+  const first = !lastStatus;
   lastStatus = st;
   const now = Date.now();
   if (st.flags !== statusSentFlags || now - statusSentAt >= STATUS_EVERY_MS) sendStatus();
   else if (!statusTimer) statusTimer = setTimeout(sendStatus, STATUS_EVERY_MS - (now - statusSentAt));
-  if (st.flags & phone.FLAG_PC_RECORDING) pc.phoneSeenAt = now;
-  if (pc.state === 'starting' && (st.flags & phone.FLAG_PC_RECORDING)) beginPcRecorder(st.flags);
+  if (first) pcLinkBack(st.flags);
+  pcPhoneStatus(msg, st.flags);
   if (!overlay.subscribed && (st.flags & phone.FLAG_OVERLAY)) overlaySubscribe();
 });
 link.on('overlay', (state) => {
@@ -171,8 +232,20 @@ link.on('overlayFont', (f) => {
   saveOverlayCache();
   broadcast(overlayInfo());
 });
+link.on('info', (info) => {
+  phoneInfo = info;
+  broadcast(phoneInfoMessage());
+});
+link.on('notice', ({ text, flags }) => {
+  log('phone notice', text);
+  pc.notice = { text, at: clock() };
+  // Телефон отказался записывать — ждать до конца срока незачем; причина станет сообщением о записи.
+  if (pc.state === 'starting' && !(flags & (phone.FLAG_PC_STARTING | phone.FLAG_PC_RECORDING))) pcCancelStart(text);
+  else broadcast({ type: 'notice', text });
+});
 link.on('frame', (frame) => {
-  if (pc.recorder) pc.recorder.addFrame(frame);
+  // После «стоп» берём картинки, только пока сам телефон считает, что записывает: он узнаёт об остановке не сразу.
+  if (pc.recorder && (!pc.tail || has(phone.FLAG_PC_RECORDING))) pc.recorder.addFrame(frame);
   const now = Date.now();
   let packet = null;
   for (const c of clients) {
@@ -190,9 +263,22 @@ link.on('frame', (frame) => {
     c.sentAt = now;
   }
 });
-link.on('audio', (a) => { if (pc.recorder) pc.recorder.addAudio(a); });
+link.on('partial', () => { // один большой кадр по медленной сети может идти несколько секунд
+  pc.phoneSeenAt = clock();
+  if (pc.tail) pc.tail.mediaAt = pc.phoneSeenAt;
+});
+link.on('audio', (a) => {
+  if (pc.tail) pc.tail.mediaAt = clock();
+  if (pc.recorder) pc.recorder.addAudio(a);
+  else if (pc.early) pc.early.audio.push(a);
+});
 link.on('video', (v) => {
+  if (v.end) { pcVideoEnd(); return; }
+  if (pc.tail) pc.tail.mediaAt = clock();
+  if (pc.early) { pcKeepEarly(v); return; }
   if (!pc.recorder) return;
+  // Приложение на телефоне перезапустили посреди записи, и видео стало другим: в один файл его не склеить.
+  if (pc.recorder.mode === 'jpeg' || pc.recorder.startsNewFile(v)) pcNextPart('video');
   pc.recorder.addVideo(v);
   // Камера может не поддерживать выбранное качество (тогда телефон берёт ближайший меньший размер) — скажем об этом.
   if (!pc.sizeChecked && pc.request.height && v.width && v.height) {
@@ -484,31 +570,57 @@ async function tickerShow(file) {
 /** Завершить сервер: дописать запись на компьютер, отменить обработку видео, отпустить телефон. */
 async function quitServer() {
   log('quit requested');
+  quitting = true;
   if (tk.job) {
     tk.job.cancel();
     for (let i = 0; i < 40 && tk.job; i++) await new Promise((r) => setTimeout(r, 50));
   }
-  if (pc.state !== 'idle') await pcStop('quit');
+  await pcStop('quit');
+  await allFinished(); // MP4 ещё собирается из записанного: завершиться раньше — испортить файл
   link.stop();
   setTimeout(() => process.exit(0), 100);
 }
 
 // ---------------- Запись на компьютер ----------------
+// idle → starting (телефон готовится) → recording → saving → idle. Пока saving, сначала receiving — телефон
+// досылает уже снятое, затем muxing — собираем MP4. Для muxing телефон не нужен: можно подключиться к другому.
 
 const pc = {
-  state: 'idle', // idle | starting | recording | saving
+  state: 'idle',     // idle | starting | recording | saving
+  phase: '',         // пока saving: receiving | muxing
+  progress: 0,       // сколько MP4 собрано, 0..1
+  preparing: null,   // запись попросили, проверяем папку, место на диске и FFmpeg
   recorder: null,
+  parts: [],         // уже законченные файлы этой же записи (обещания), см. pcNextPart
+  askedAt: 0,        // когда попросили телефон начать
   startedAt: 0,
   stats: null,
   lastSaved: null,
   message: '',
   waitTimer: null,
-  lostTimer: null,
-  phoneSeenAt: 0,
+  lostTimer: null,   // связь пропала, ждём телефон
+  phoneSeenAt: 0,    // когда телефон последний раз сообщил, что запись идёт
+  watchFrom: 0,      // с этого времени ждём видео (начало записи или возвращение телефона)
+  backAt: 0,         // когда телефон вернулся после обрыва
+  quietWarned: false,
+  otherModeSince: 0,
   sizeChecked: false,
+  sound: false,      // телефону разрешён микрофон: звук может быть, даже если сейчас микрофон занят
+  early: null,       // пришло раньше, чем телефон сообщил о записи: { config, frames, audio }
+  tail: null,        // ждём остаток записи с телефона
+  released: Promise.resolve(), // обещание: телефон этой записи больше не нужен
+  stopOwed: null,    // телефон не получил «стоп»: { address, until }
+  phoneBuffers: false, // при обрыве связи телефон продолжает снимать и потом досылает (приложение 0.8+)
+  notice: null,      // последнее пояснение с телефона: { text, at }
+  disk: null,        // { freeBytes, minutes } — на сколько минут записи хватит места
+  diskCheckedAt: -Infinity,
+  diskWarned: false,
   // Что попросили у телефона: высота кадра (0 — старый телефон, запись из кадров JPEG) и сжатие (0 — H.264, 1 — H.265).
   request: { height: 0, codec: 0 },
 };
+let reports = readList(REPORTS_FILE);
+let quitting = false;
+const keepAwake = new system.KeepAwake(log);
 
 /** Значение команды MSG_PC_RECORD: действие, высота кадра, сжатие (см. Protocol.kt). */
 const pcValue = (action) => action + pc.request.height * 256 + pc.request.codec * 16777216;
@@ -518,10 +630,17 @@ function pcInfo() {
   return {
     type: 'pc',
     state: pc.state,
+    preparing: !!pc.preparing,
+    phase: pc.phase,
+    progress: Math.round(pc.progress * 100) / 100,
     startedAt: pc.startedAt,
     stats: pc.stats,
     lastSaved: pc.lastSaved,
     message: pc.message,
+    reports,
+    linkLost: !!pc.lostTimer,
+    phoneBuffers: pc.phoneBuffers,
+    disk: pc.disk,
     dir: recordDir(),
     request: pc.request,
     hevcPlayback,
@@ -535,24 +654,93 @@ function warn(text) {
   broadcast({ type: 'warning', text });
 }
 
-function pcStart(opts = {}) {
-  if (pc.state !== 'idle') return;
-  if (link.state !== 'connected' || !lastStatus) return warn('Телефон не подключён.');
-  if (!has(phone.FLAG_REMOTE)) return warn('Обновите приложение на телефоне до версии 0.2 — старая версия не умеет записывать на компьютер.');
+function pcSetState(state) {
+  pc.state = state;
+  keepAwake.set(state !== 'idle');
+  broadcastPc();
+}
+
+/** Сообщение, которое не пропадёт само: его увидят и в окне, открытом позже, пока не закроют. */
+function report(reason, text, saved) {
+  const id = reports.reduce((max, r) => Math.max(max, r.id || 0), 0) + 1;
+  const file = (saved && saved.file) || '';
+  reports = [...reports, {
+    id, at: Date.now(), reason, text, file, name: path.basename(file), durationSec: (saved && saved.durationSec) || 0,
+  }].slice(-10);
+  writeList(REPORTS_FILE, reports);
+}
+
+// Список идущих записей на диске — на случай внезапного выключения.
+let active = readList(ACTIVE_FILE).filter((j) => typeof j.mkv === 'string' && path.isAbsolute(j.mkv));
+function rememberActive(job) {
+  active = [...active.filter((j) => j.mkv !== job.mkv), job].slice(-20);
+  writeList(ACTIVE_FILE, active);
+}
+async function forgetActive(mkv) {
+  // Не удалось ни собрать, ни переименовать, или диск отключили — попробуем при следующем запуске.
+  if (await exists(mkv) || !await exists(path.dirname(mkv))) return;
+  active = active.filter((j) => j.mkv !== mkv);
+  writeList(ACTIVE_FILE, active);
+}
+
+/** Сколько занимает минута записи вместе со звуком, МБ. */
+const MB_PER_MIN = { h264: { 720: 39, 1080: 76 }, hevc: { 720: 24, 1080: 46 } };
+/** Столько не занимаем: без свободного места плохо работает и сама Windows. */
+const DISK_RESERVE_BYTES = 300e6;
+const DISK_LOW_MIN = 10;
+
+/** На сколько минут записи хватит места. @return минуты (дробные) или null, если узнать не удалось. */
+async function checkDisk() {
+  const rec = pc.recorder;
+  const free = await system.freeBytes(rec ? rec.dir : recordDir());
+  if (free === null || !Number.isFinite(free)) { pc.disk = null; return null; }
+  const used = rec ? rec.fileBytes : 0;
+  // Через полминуты записи уже видно, как быстро растёт файл на самом деле.
+  const seconds = rec ? rec.stats().seconds : 0;
+  const perSec = seconds > 30 && used ? used / seconds
+    : MB_PER_MIN[pc.request.codec ? 'hevc' : 'h264'][pc.request.height === 720 ? 720 : 1080] * 1e6 / 60;
+  // После остановки из записанного собирается MP4, и на него нужно ещё столько же места.
+  const minutes = Math.max(0, (free - used - DISK_RESERVE_BYTES) / 2 / perSec / 60);
+  pc.disk = { freeBytes: free, minutes: Math.floor(minutes) };
+  return minutes;
+}
+
+/** «120 МБ», «1,5 ГБ». */
+const sizeText = (bytes) => (bytes < 1e9 ? `${Math.round(bytes / 1e6)} МБ` : `${(bytes / 1e9).toFixed(1).replace('.', ',')} ГБ`);
+
+/** Почему сейчас нельзя начать запись на компьютер (пусто — можно). */
+function pcRefusal() {
+  if (quitting) return 'Программа закрывается.';
+  if (link.state !== 'connected' || !lastStatus) return 'Телефон не подключён.';
+  if (!has(phone.FLAG_REMOTE)) return 'Обновите приложение на телефоне до версии 0.2 — старая версия не умеет записывать на компьютер.';
+  if (has(phone.FLAG_SAVING)) return 'Телефон ещё сохраняет своё видео. Подождите несколько секунд и попробуйте снова.';
   if (has(phone.FLAG_RECORDING) || has(phone.FLAG_RECORDING_STARTING)) {
-    return warn('Телефон уже записывает видео в свою память. Сначала остановите эту запись.');
+    return 'Телефон уже записывает видео в свою память. Сначала остановите эту запись.';
   }
-  const ff = ffInfo && ffInfo.ok ? ffInfo : ffmpegInfo(true);
-  if (!ff.ok) {
-    broadcastPc();
-    return warn(`${ff.error} Установите FFmpeg (например: winget install Gyan.FFmpeg) или укажите путь к ffmpeg.exe в настройках записи.`);
+  if (has(phone.FLAG_PC_RECORDING) || has(phone.FLAG_PC_STARTING)) {
+    return 'Телефон уже передаёт запись на другой компьютер. Сначала остановите её там.';
   }
+  return '';
+}
+
+async function pcStart(opts = {}) {
+  if (pc.state !== 'idle' || pc.preparing) return;
+  let refusal = pcRefusal();
+  if (refusal) { warn(refusal); return; }
+  const attempt = {};
+  pc.preparing = attempt;
+  broadcastPc();
+  let problem = '';
   try {
-    fs.mkdirSync(recordDir(), { recursive: true });
-    fs.accessSync(recordDir(), fs.constants.W_OK);
-  } catch (e) {
-    return warn(`Нельзя записывать в папку «${recordDir()}»: ${e.message}`);
+    problem = await pcPrepare();
+  } finally {
+    if (pc.preparing === attempt) pc.preparing = null;
+    else problem = null; // пока проверяли, запись отменили
   }
+  if (problem === null) return;
+  refusal = problem || pcRefusal();
+  if (refusal) { broadcastPc(); warn(refusal); return; }
+
   // Телефон 0.6+ сам сжимает видео в 720p или Full HD (H.264 или H.265); старый присылает кадры JPEG.
   if (has(phone.FLAG_H264)) {
     const height = Number(opts.quality) === 720 ? 720 : 1080;
@@ -562,102 +750,404 @@ function pcStart(opts = {}) {
   } else {
     pc.request = { height: 0, codec: 0 };
   }
-  pc.state = 'starting';
   pc.message = '';
   pc.stats = null;
-  broadcastPc();
+  pc.stopOwed = null;
+  pc.sound = has(phone.FLAG_AUDIO);
+  pc.early = { config: [], frames: [], audio: [] };
+  pc.askedAt = clock();
+  pcSetState('starting');
   // Телефон подаст сигнал, перестроит камеру и через ~0,7 с начнёт передавать видео и звук.
   link.sendCommand(phone.MSG_PC_RECORD, pcValue(1));
   pc.waitTimer = setTimeout(() => {
-    if (pc.state !== 'starting') return;
-    link.sendCommand(phone.MSG_PC_RECORD, 0);
-    pc.state = 'idle';
-    pc.message = 'Телефон не ответил на команду записи. Попробуйте ещё раз.';
-    broadcastPc();
-  }, PC_START_TIMEOUT_MS);
+    if (pc.state === 'starting') pcCancelStart('Телефон не ответил на команду записи. Попробуйте ещё раз.');
+  }, TIMES.pcStart);
 }
 
-function beginPcRecorder(flags) {
+/** Проверки, которые требуют времени: есть ли FFmpeg, можно ли писать в папку, хватит ли места. @return текст или ''. */
+async function pcPrepare() {
+  let ff = await ffmpegKnown;
+  if (!ff.ok) ff = await ffmpegInfo(true); // могли установить, пока программа работала
+  if (!ff.ok) return `${ff.error} Установите FFmpeg (например: winget install Gyan.FFmpeg) или укажите путь к ffmpeg.exe в настройках записи.`;
+  if (!config.recordDir && !config.videosDir) await videosKnown;
+  const dir = recordDir();
+  const problem = await system.folderProblem(dir);
+  if (problem) return `Нельзя записывать в папку «${dir}»: ${problem}. Выберите другую папку в настройках записи.`;
+  pc.diskWarned = false;
+  const minutes = await checkDisk();
+  if (minutes !== null && minutes < 1) {
+    return `На диске с папкой «${dir}» свободно только ${sizeText(pc.disk.freeBytes)} — записывать некуда. Освободите место или выберите другую папку.`;
+  }
+  return '';
+}
+
+function pcCancelStart(message) {
   clearTimeout(pc.waitTimer);
-  const mode = (flags & phone.FLAG_PC_VIDEO) ? 'video' : 'jpeg';
-  const rec = new PcRecorder({ ff: ffInfo, dir: recordDir(), withAudio: (flags & phone.FLAG_AUDIO) !== 0, log, mode });
-  rec.on('stats', (s) => { pc.stats = s; });
+  pc.early = null;
+  pcTellPhoneToStop();
+  pc.message = message || '';
+  pcSetState('idle');
+}
+
+/** «Стоп» до телефона не дошёл — скажем, когда он вернётся: иначе он ещё полминуты снимал бы ни для кого. */
+function pcOweStop() {
+  pc.stopOwed = { address: `${link.host}:${link.port}`, until: clock() + TIMES.pcStopOwed };
+}
+
+/** «Стоп» телефону. @return false — связи нет */
+function pcTellPhoneToStop() {
+  if (link.sendCommand(phone.MSG_PC_RECORD, 0)) return true;
+  pcOweStop();
+  return false;
+}
+
+/**
+ * Телефон мог начать передачу чуть раньше, чем сообщил о записи. Параметры кодека приходят один раз,
+ * и без них не раскодировать всё остальное, — поэтому храним их и кадры, начиная с последнего ключевого.
+ */
+function pcKeepEarly(v) {
+  if (v.frameFlags & phone.VIDEO_CONFIG) { pc.early.config.push(v); pc.early.frames = []; } // с них начинается новое видео
+  else if (v.frameFlags & phone.VIDEO_KEY) pc.early.frames = [v];
+  else if (pc.early.frames.length) pc.early.frames.push(v);
+}
+
+function pcNewRecorder(mode) {
+  const rec = new PcRecorder({ ff: ffInfo, dir: recordDir(), withAudio: pc.sound, log, mode, freeBytes: system.freeBytes });
+  rec.on('stats', (s) => { if (pc.recorder === rec) pc.stats = s; });
   rec.on('warning', (text) => warn(text));
+  rec.on('file', rememberActive);
   rec.on('failed', (text) => {
     log('recorder failed', text);
+    if (pc.recorder !== rec) return;
     pc.message = text;
-    pcStop('failed');
+    if (pc.tail) pc.tail.done('ffmpeg failed');
+    else pcStop('failed');
   });
-  pc.recorder = rec;
-  pc.state = 'recording';
-  pc.startedAt = Date.now();
-  pc.phoneSeenAt = Date.now();
-  pc.sizeChecked = false;
   log('pc recording ->', rec.finalPath, mode, JSON.stringify(pc.request));
-  broadcastPc();
+  return rec;
 }
 
-async function pcStop(reason) {
-  if (pc.state === 'starting') {
-    clearTimeout(pc.waitTimer);
-    link.sendCommand(phone.MSG_PC_RECORD, 0);
-    pc.state = 'idle';
-    broadcastPc();
-    return;
+/** Телефон сообщил, что запись идёт. */
+function pcBegin(flags) {
+  clearTimeout(pc.waitTimer);
+  const mode = (flags & phone.FLAG_PC_VIDEO) ? 'video' : 'jpeg';
+  const now = clock();
+  pc.startedAt = Date.now();
+  pc.phoneSeenAt = now;
+  pc.watchFrom = now;
+  pc.backAt = 0;
+  pc.quietWarned = false;
+  pc.otherModeSince = 0;
+  pc.sizeChecked = false;
+  pc.diskCheckedAt = -Infinity;
+  pc.parts = [];
+  pc.phoneBuffers = (flags & phone.FLAG_PC_RESUME) !== 0;
+  pc.recorder = pcNewRecorder(mode);
+  const early = pc.early;
+  pc.early = null;
+  for (const v of [...early.config, ...early.frames]) pc.recorder.addVideo(v);
+  for (const a of early.audio) pc.recorder.addAudio(a);
+  pcSetState('recording');
+}
+
+/** Телефон начал передавать видео в другом виде: продолжаем в новом файле, прежний дописываем в фоне. */
+function pcNextPart(mode) {
+  const old = pc.recorder;
+  pc.recorder = pcNewRecorder(mode);
+  pc.watchFrom = clock();
+  pc.otherModeSince = 0;
+  pc.parts.push(track(pcFinishFile(old)));
+  warn(mode === 'jpeg'
+    ? 'Телефон перешёл на упрощённую запись (картинками). Она продолжается в новом файле, качество ниже. Для обычной остановите запись и начните заново.'
+    : 'Телефон начал передавать видео в другом виде — запись продолжается в новом файле.');
+}
+
+/** Дописывает файл. Что бы ни случилось, возвращает результат: { ok, file, durationSec, warning, error }. */
+async function pcFinishFile(rec) {
+  let res;
+  try {
+    res = await rec.stop();
+  } catch (e) {
+    log('recorder stop', e.stack || e);
+    res = { ok: false, error: `Не удалось сохранить запись: ${e.message}` };
   }
-  if (pc.state !== 'recording') return;
-  pc.state = 'saving';
+  await forgetActive(rec.tmpPath);
+  log('pc recording saved:', JSON.stringify(res));
+  return res;
+}
+
+/** Состояние телефона, пока мы записываем. */
+function pcPhoneStatus(msg, flags) {
+  const now = clock();
+  // Пока телефон готовится, этот флаг значит «микрофон разрешён», а во время записи — «микрофон работает».
+  if (flags & phone.FLAG_AUDIO) pc.sound = true;
+  if (flags & phone.FLAG_PC_RECORDING) {
+    pc.phoneSeenAt = now;
+    if (pc.state === 'starting') pcBegin(flags);
+    // Приложение перезапустили, а камера не успела открыться: телефон 0.6–0.7 тогда присылает не видео, а картинки.
+    const other = pc.recorder && pc.recorder.mode === 'video' && !(flags & phone.FLAG_PC_VIDEO);
+    if (!other) pc.otherModeSince = 0;
+    else if (!pc.otherModeSince) pc.otherModeSince = now;
+  } else if (pc.tail && !pc.tail.marked && (msg === phone.MSG_FRAME || msg === phone.MSG_STATUS)) {
+    // Картинку и состояние телефон 0.6–0.7 отправляет, только когда вся запись уже передана.
+    if (!pc.tail.clearAt) pc.tail.clearAt = now;
+  }
+}
+
+/** Отметка телефона 0.8+: запись передана целиком. */
+function pcVideoEnd() {
+  // Телефон записывает, а у нас ещё ни одного кадра — это конец прошлой записи, задержавшийся в пути.
+  if (has(phone.FLAG_PC_RECORDING) && !(pc.recorder && pc.recorder.frames)) return;
+  if (pc.tail) pc.tail.done('end mark', true);
+  else if (pc.state === 'recording') pcStop('phone', true);
+}
+
+/**
+ * Остановленный телефон ещё досылает то, что не успел передать по медленной сети: принимаем.
+ * Обещание выполняется, когда остаток получен или ждать больше нечего.
+ */
+function pcReceiveTail() {
+  if (link.state !== 'connected') return Promise.resolve();
+  return new Promise((resolve) => {
+    const from = clock();
+    const tail = { marked: has(phone.FLAG_PC_RESUME), mediaAt: from, clearAt: 0, done: null };
+    const quiet = tail.marked ? TIMES.tailQuietMarked : TIMES.tailQuiet;
+    let tickAt = from;
+    const timer = setInterval(() => {
+      const now = clock();
+      if (now - tickAt > 1000) tail.mediaAt = now; // «замирал» компьютер: пришедшее ещё не прочитано
+      tickAt = now;
+      // После отметки «запись остановлена» ещё чуть-чуть ждём последние кадры из кодировщика.
+      if (tail.clearAt && now - Math.max(tail.clearAt, tail.mediaAt) > 300) tail.done('queue empty', true);
+      else if (now - tail.mediaAt > quiet) tail.done('silence');
+      else if (now - from > TIMES.tailTotal) tail.done('time limit');
+    }, 100);
+    tail.done = (why, whole = false) => {
+      if (pc.tail !== tail) return;
+      pc.tail = null;
+      clearInterval(timer);
+      log(`tail received in ${Math.round(clock() - from)} ms:`, why);
+      if (!whole) pcOweStop(); // связь уже не работала, когда мы просили остановиться
+      resolve();
+    };
+    pc.tail = tail;
+  });
+}
+
+/** Причины, при которых ждать остаток записи незачем: телефона нет на связи или FFmpeg уже не работает. */
+const NO_TAIL = new Set(['lost', 'disconnected', 'slept', 'failed']);
+
+/**
+ * Останавливает запись. Обещание выполняется, когда телефон больше не нужен (остаток записи получен);
+ * сборка MP4 после этого продолжается сама — её окончания ждёт allFinished().
+ * @param whole всё снятое уже передано
+ */
+function pcStop(reason, whole = false) {
+  pc.preparing = null;
+  if (pc.state === 'starting') { pcCancelStart(''); return Promise.resolve(); }
+  if (pc.state !== 'recording') return pc.released;
+  log('pc recording stopping:', reason);
   clearTimeout(pc.lostTimer);
   pc.lostTimer = null;
-  broadcastPc();
-  link.sendCommand(phone.MSG_PC_RECORD, 0); // телефон перестанет передавать звук и подаст сигнал
-  const rec = pc.recorder;
-  pc.recorder = null;
-  const res = await rec.stop();
-  log('pc recording stopped:', reason, JSON.stringify(res));
-  pc.state = 'idle';
-  if (res.ok) {
-    pc.lastSaved = { file: res.file, durationSec: res.durationSec, at: Date.now() };
-    pc.message = res.warning || '';
-  } else {
-    pc.message = res.error || 'Не удалось сохранить запись.';
-  }
-  if (reason === 'lost') pc.message = `Связь с телефоном потеряна — запись остановлена. ${pc.message}`.trim();
-  if (reason === 'phone') pc.message = `Телефон прекратил запись на компьютер (причина — на экране телефона); сохранено то, что успело записаться. ${pc.message}`.trim();
-  if (reason === 'failed' && res.ok) pc.message = `Запись прервалась из-за ошибки FFmpeg; сохранена записанная часть. ${pc.message}`.trim();
-  broadcastPc();
+  const told = whole || pcTellPhoneToStop(); // телефон перестанет снимать и подаст сигнал
+  pc.phase = 'receiving';
+  pc.progress = 0;
+  pc.released = told && !whole && !NO_TAIL.has(reason) ? pcReceiveTail() : Promise.resolve();
+  pcSetState('saving');
+  track(pc.released.then(() => pcSave(reason)).catch((e) => {
+    log('pc save', e.stack || e);
+    pc.message = 'Не удалось сохранить запись. Подробности — в журнале программы.';
+    pc.recorder = null;
+    pc.phase = '';
+    pcSetState('idle');
+  }));
+  return pc.released;
 }
 
-function onLinkStateForPc(state) {
-  if (pc.state === 'starting' && state !== 'connected') {
-    clearTimeout(pc.waitTimer);
-    pc.state = 'idle';
-    pc.message = 'Связь с телефоном прервалась — запись не началась.';
+/** Что сказать о записи, которую остановил не человек. */
+const PC_STOPPED = {
+  lost: 'Связь с телефоном потеряна — запись остановлена.',
+  disconnected: 'Телефон отключили — запись остановлена.',
+  slept: 'Компьютер уснул во время записи, и телефон перестал снимать.',
+  phone: 'Телефон прекратил запись на компьютер.',
+  novideo: 'Видео с телефона не приходит — запись остановлена.',
+  disk: 'На диске почти не осталось места — запись остановлена.',
+  'window closed': 'Окно программы закрыли во время записи — запись остановлена.',
+  quit: 'Программу закрыли во время записи — запись остановлена.',
+  crash: 'В программе произошла ошибка — запись остановлена.',
+};
+/** Остановку выбрал сам человек: сообщать о ней отдельно незачем. */
+const BY_HAND = new Set(['user', 'reconnect']);
+
+const savedText = (r) => `Сохранено: «${path.basename(r.file)}» (${inWords(r.durationSec * 1000)}).`;
+
+/** Собирает файл (или файлы) записи и сообщает результат. */
+async function pcSave(reason) {
+  const rec = pc.recorder;
+  const failure = pc.message; // если FFmpeg завершился сам, здесь причина
+  pc.recorder = null;
+  pc.phase = 'muxing';
+  broadcastPc();
+  rec.on('progress', (part) => { pc.progress = part; });
+  const results = await Promise.all([...pc.parts, pcFinishFile(rec)]);
+  const saved = results.filter((r) => r && r.ok);
+  const last = saved[saved.length - 1];
+
+  const text = [];
+  if (failure) text.push(`Запись прервалась. ${failure}`);
+  if (PC_STOPPED[reason]) text.push(PC_STOPPED[reason]);
+  // Телефон обычно тут же объясняет, что случилось; давнее пояснение к делу не относится.
+  const explained = pc.notice && pc.notice.at > Math.max(pc.askedAt, clock() - 60000);
+  if ((reason === 'phone' || reason === 'novideo') && explained) text.push(`Сообщение телефона: «${pc.notice.text}»`);
+  if (saved.length > 1) text.push(`Запись получилась из нескольких файлов: ${saved.map((r) => `«${path.basename(r.file)}»`).join(', ')}.`);
+  // О пустой части, если остальные сохранились, говорить незачем.
+  for (const r of saved.length ? saved : results) if (r.warning || r.error) text.push(r.warning || r.error);
+
+  pc.message = text.join(' ');
+  if (last) pc.lastSaved = { file: last.file, durationSec: last.durationSec, files: saved.map((r) => r.file), at: Date.now() };
+  // Человек мог этого не видеть — запомним, чтобы показать и в окне, открытом позже.
+  if (!BY_HAND.has(reason) || (pc.message && !clients.size)) report(reason, [pc.message, last ? savedText(last) : ''].filter(Boolean).join(' '), last);
+  pc.phase = '';
+  pcSetState('idle');
+  checkDisk().then(broadcastPc); // сколько места осталось; ждать ответа диска незачем — файл уже сохранён
+}
+
+/** Связь с телефоном изменилась. */
+function pcLinkState(state) {
+  if (state === 'connected') return; // что делать, решим, когда узнаем, что умеет телефон (pcLinkBack)
+  if (pc.tail) pc.tail.done('link lost');
+  if (pc.state === 'starting') {
+    pcCancelStart('Связь с телефоном прервалась — запись не началась.');
+  } else if (pc.state === 'recording' && state === 'idle') {
+    pcStop('disconnected');
+  } else if (pc.state === 'recording' && !pc.lostTimer) {
+    pc.lostTimer = setTimeout(() => pcStop('lost'), TIMES.pcLost);
+    broadcastPc();
+  }
+}
+
+/** Первое сообщение телефона после подключения. */
+function pcLinkBack(flags) {
+  if (pc.state === 'recording') {
+    // Продолжаем ту же запись. Новый телефон досылает всё, чего у нас нет; у старого пропуск останется —
+    // он заполнится последним кадром и тишиной, а видео продолжится с ближайшего ключевого кадра.
+    const now = clock();
+    clearTimeout(pc.lostTimer);
+    pc.lostTimer = null;
+    pc.phoneSeenAt = now;
+    pc.watchFrom = now;
+    pc.backAt = now;
+    pc.otherModeSince = 0;
+    pc.phoneBuffers = (flags & phone.FLAG_PC_RESUME) !== 0;
+    if (pc.phoneBuffers) link.sendCommand(phone.MSG_PC_RESUME, pc.recorder.resumePoint());
+    else pc.recorder.markGap();
+    link.sendCommand(phone.MSG_PC_RECORD, pcValue(2));
+    warn(pc.phoneBuffers
+      ? 'Связь с телефоном восстановлена — он досылает то, что снял за это время.'
+      : 'Связь с телефоном восстановлена — запись на компьютер продолжается.');
     broadcastPc();
     return;
   }
-  if (pc.state !== 'recording') return;
-  if (state === 'connected') {
-    // Телефон снова на связи — продолжаем ту же запись (пропуск заполнится последним кадром и тишиной).
-    clearTimeout(pc.lostTimer);
-    pc.lostTimer = null;
-    pc.phoneSeenAt = Date.now();
-    link.sendCommand(phone.MSG_PC_RECORD, pcValue(2));
-    warn('Связь с телефоном восстановлена — запись на компьютер продолжается.');
-  } else if (state === 'reconnecting' && !pc.lostTimer) {
-    // Видео продолжится с ближайшего ключевого кадра; пропуск заполнится последним кадром и тишиной.
-    if (pc.recorder) pc.recorder.markGap();
-    pc.lostTimer = setTimeout(() => pcStop('lost'), PC_LOST_STOP_MS);
-  } else if (state === 'idle') {
-    pcStop('disconnected');
+  const owed = pc.stopOwed;
+  pc.stopOwed = null;
+  if (owed && clock() < owed.until && owed.address === `${link.host}:${link.port}` && (flags & phone.FLAG_REMOTE)) {
+    log('telling the phone to stop the abandoned recording');
+    link.sendCommand(phone.MSG_PC_RECORD, 0);
   }
 }
 
-function openInExplorer(args) {
+/** Раз в секунду во время записи: идёт ли она на самом деле. */
+function pcWatch() {
+  const now = clock();
+  if (now - pc.diskCheckedAt >= TIMES.disk) { pc.diskCheckedAt = now; pcWatchDisk(); }
+  if (link.state !== 'connected') return;
+  if (now - pc.phoneSeenAt > TIMES.pcPhoneGone) { pcStop('phone'); return; }
+  const rec = pc.recorder;
+  if (pc.otherModeSince && now - pc.otherModeSince > TIMES.pcOtherMode && now - rec.lastFrameAt > TIMES.pcOtherMode) {
+    pcNextPart('jpeg');
+    return;
+  }
+  const quiet = now - Math.max(rec.lastFrameAt, pc.watchFrom);
+  if (quiet <= TIMES.pcNoVideo) { pc.quietWarned = false; return; }
+  // После возвращения телефон отказался продолжать (например, уже записывает для другого компьютера).
+  const refused = pc.backAt && pc.notice && pc.notice.at >= pc.backAt && rec.lastFrameAt < pc.backAt;
+  if (refused) { pcStop('phone'); return; }
+  if (!rec.frames && !pc.parts.length && quiet > TIMES.pcNeverVideo) { pcStop('novideo'); return; }
+  if (pc.quietWarned) return;
+  pc.quietWarned = true;
+  warn('Видео с телефона не приходит — на компьютер сейчас ничего не записывается. Проверьте, что на телефоне открыт экран камеры, или остановите запись и начните заново.');
+}
+
+/** Место на диске кончается: предупреждаем заранее, а запись останавливаем, пока её ещё можно сохранить. */
+async function pcWatchDisk() {
+  const rec = pc.recorder;
+  const minutes = await checkDisk();
+  if (minutes === null || pc.recorder !== rec || pc.state !== 'recording') return;
+  if (minutes <= 0) {
+    pcStop('disk');
+  } else if (minutes < DISK_LOW_MIN && !pc.diskWarned) {
+    pc.diskWarned = true;
+    warn(`На диске осталось мало места: примерно на ${Math.max(1, Math.floor(minutes))} мин записи. Когда оно кончится, запись остановится и сохранится.`);
+  }
+}
+
+let recovery = null;
+/** Записи, прерванные выключением программы или компьютера: один раз после запуска собираем из них MP4. */
+function recoverInterrupted() {
+  if (!recovery && !quitting) recovery = track(recoverAll(ffInfo));
+}
+
+async function recoverAll(ff) {
+  await videosKnown;
+  const jobs = [...active];
+  for (const mkv of await unfinishedFiles(recordDir())) if (!jobs.some((j) => j.mkv === mkv)) jobs.push({ mkv });
+  for (const job of jobs) {
+    let res = null;
+    try {
+      res = await recoverFile(ff, job, { log, freeBytes: system.freeBytes });
+    } catch (e) {
+      log('recovery', job.mkv, e.stack || e);
+    }
+    await forgetActive(job.mkv);
+    if (!res) continue;
+    log('recovered', JSON.stringify(res));
+    const seconds = Math.round(res.seconds);
+    report('recovered', [
+      'Прошлая запись прервалась: программа или компьютер неожиданно выключились. То, что успело записаться, сохранено:',
+      `«${path.basename(res.file)}»${seconds ? ` (${inWords(seconds * 1000)})` : ''}.`, res.note,
+    ].filter(Boolean).join(' '), { file: res.file, durationSec: seconds });
+    if (pc.state === 'idle') pc.message = reports[reports.length - 1].text;
+    broadcastPc();
+  }
+}
+
+/**
+ * Непредвиденная ошибка. Сервер после неё ненадёжен, но идущую запись сначала сохраняем; завершимся потом —
+ * с ярлыка программа запустится заново и расскажет, что произошло.
+ */
+let failing = false;
+async function onFatalError(e) {
+  log('fatal error', (e && e.stack) || e);
+  if (failing) return;
+  failing = true;
+  quitting = true;
   try {
-    spawn('explorer.exe', args, { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+    await pcStop('crash');
+    await allFinished();
+  } finally {
+    process.exit(1);
+  }
+}
+process.on('uncaughtException', onFatalError);
+// Не дождались ответа в каком-то побочном деле: записи это не мешает — только отмечаем в журнале.
+process.on('unhandledRejection', (e) => log('unhandled rejection', (e && e.stack) || e));
+
+function openInExplorer(args) {
+  const failed = (e) => warn(`Не удалось открыть проводник: ${e.message}`);
+  try {
+    spawn('explorer.exe', args, { detached: true, stdio: 'ignore', windowsHide: false }).on('error', failed).unref();
   } catch (e) {
-    warn(`Не удалось открыть проводник: ${e.message}`);
+    failed(e);
   }
 }
 
@@ -681,8 +1171,25 @@ function parseHost(input) {
   return { host: m[1], port };
 }
 
+/** Выбранная папка записей: сначала убеждаемся, что в неё можно записывать. */
+async function useRecordDir(dir) {
+  const problem = await system.folderProblem(dir);
+  if (problem) { warn(`Нельзя использовать папку «${dir}»: ${problem}.`); return; }
+  config.recordDir = dir;
+  saveConfig(config);
+  await checkDisk();
+  broadcastPc();
+}
+
+// Номер последней просьбы подключиться или отключиться: пока телефон досылал остаток записи,
+// могли попросить другое, и выполнять старую просьбу уже нельзя.
+let linkWish = 0;
+let pickingDir = false;
+
 async function handleCommand(client, msg) {
-  if (msg.cmd !== 'ack') log('command', JSON.stringify(msg));
+  // Кадры и увеличение приходят десятками в секунду — журнал ими не засоряем.
+  if (msg.cmd !== 'ack' && msg.cmd !== 'zoom') log('command', JSON.stringify(msg));
+  if (String(msg.cmd).startsWith('ticker')) await ffmpegKnown;
   switch (msg.cmd) {
     case 'ack':
       client.waitingAck = false;
@@ -690,16 +1197,19 @@ async function handleCommand(client, msg) {
     case 'connect': {
       const target = parseHost(msg.host);
       if (!target) { client.ws.sendJson({ type: 'warning', text: 'Неверный адрес. Пример: 192.168.1.23' }); return; }
-      if (pc.state !== 'idle') await pcStop('reconnect');
       config.lastHost = String(msg.host).trim();
       saveConfig(config);
-      link.connect(target.host, target.port);
+      const wish = ++linkWish;
+      await pcStop('reconnect');
+      if (wish === linkWish) link.connect(target.host, target.port);
       break;
     }
-    case 'disconnect':
-      if (pc.state !== 'idle') await pcStop('user');
-      link.stop();
+    case 'disconnect': {
+      const wish = ++linkWish;
+      await pcStop('user');
+      if (wish === linkWish) link.stop();
       break;
+    }
     case 'torch':
       if (!has(phone.FLAG_REMOTE)) return warn('Обновите приложение на телефоне до версии 0.2, чтобы управлять подсветкой.');
       if (!has(phone.FLAG_HAS_FLASH)) return warn('У камеры телефона нет вспышки — подсветка недоступна.');
@@ -710,34 +1220,42 @@ async function handleCommand(client, msg) {
       if (msg.on && pc.state !== 'idle') return warn('Идёт запись на компьютер. Сначала остановите её.');
       link.sendCommand(phone.MSG_PHONE_RECORD, msg.on ? 1 : 0);
       break;
+    case 'zoom': { // увеличение × 100, если камера телефона это умеет
+      const value = Math.round(Number(msg.value));
+      if (!phoneInfo || !(phoneInfo.zoomMax > phoneInfo.zoomMin) || !Number.isFinite(value)) return;
+      link.sendCommand(phone.MSG_ZOOM, Math.min(phoneInfo.zoomMax, Math.max(phoneInfo.zoomMin, value)));
+      break;
+    }
     case 'pcRecord':
-      if (msg.on) pcStart({ quality: msg.quality, codec: msg.codec }); else await pcStop('user');
+      if (msg.on) await pcStart({ quality: msg.quality, codec: msg.codec }); else await pcStop('user');
       break;
     case 'setRecordDir': {
       const dir = String(msg.dir || '').trim().replace(/^"(.*)"$/, '$1');
       if (!dir || !path.isAbsolute(dir)) return warn('Укажите полный путь к папке, например D:\\Видео');
+      await useRecordDir(dir);
+      break;
+    }
+    case 'pickRecordDir': { // обычное окно Windows «Выберите папку»
+      if (pickingDir) return;
+      pickingDir = true;
       try {
-        fs.mkdirSync(dir, { recursive: true });
-        fs.accessSync(dir, fs.constants.W_OK);
-      } catch (e) {
-        return warn(`Нельзя использовать папку «${dir}»: ${e.message}`);
+        const dir = await system.pickFolder(recordDir());
+        if (dir) await useRecordDir(dir);
+      } finally {
+        pickingDir = false;
       }
-      config.recordDir = dir;
-      saveConfig(config);
-      broadcastPc();
       break;
     }
     case 'setFfmpeg': {
       const p = String(msg.path || '').trim().replace(/^"(.*)"$/, '$1');
       config.ffmpegPath = p || undefined;
       saveConfig(config);
-      ffmpegInfo(true);
-      broadcastPc();
-      if (!ffInfo.ok) warn(ffInfo.error);
+      const ff = await detectFfmpeg();
+      if (!ff.ok) warn(ff.error);
       break;
     }
     case 'openRecordDir':
-      try { fs.mkdirSync(recordDir(), { recursive: true }); } catch { /* покажем ошибку проводника */ }
+      await fs.promises.mkdir(recordDir(), { recursive: true }).catch(() => { /* покажем ошибку проводника */ });
       openInExplorer([recordDir()]);
       break;
     case 'overlaySet':
@@ -778,9 +1296,18 @@ async function handleCommand(client, msg) {
     case 'tickerShow':
       await tickerShow(tk.output);
       break;
-    case 'showSaved':
-      // Показываем только последний сохранённый файл — произвольные пути окно открывать не может.
-      if (pc.lastSaved && fs.existsSync(pc.lastSaved.file)) openInExplorer([`/select,${pc.lastSaved.file}`]);
+    case 'showSaved': {
+      // Последний сохранённый файл или файл из сообщения (id) — произвольные пути окно открывать не может.
+      const what = msg.id ? reports.find((r) => r.id === msg.id) : pc.lastSaved;
+      if (!what || !what.file) return;
+      if (!await exists(what.file)) return warn(`Файла «${path.basename(what.file)}» уже нет в папке — его переместили или удалили.`);
+      openInExplorer([`/select,${what.file}`]);
+      break;
+    }
+    case 'closeReport':
+      reports = reports.filter((r) => r.id !== msg.id);
+      writeList(REPORTS_FILE, reports);
+      broadcastPc();
       break;
   }
 }
@@ -792,10 +1319,11 @@ function onClientOpen(ws) {
   clearTimeout(exitTimer);
   if (DISCOVERY) discovery.start();
   log('window connected, total', clients.size);
-  if (!ffInfo) setTimeout(() => { ffmpegInfo(false); broadcastPc(); }, 10);
   checkHevcPlayback();
   // Папку для записей создаём сразу, чтобы её можно было найти и открыть ещё до первой записи.
-  try { fs.mkdirSync(recordDir(), { recursive: true }); } catch (e) { log('record dir', e.message); }
+  videosKnown
+    .then(() => fs.promises.mkdir(recordDir(), { recursive: true }).catch((e) => log('record dir', e.message)))
+    .then(checkDisk).then(broadcastPc);
 
   ws.sendJson({
     type: 'hello',
@@ -810,6 +1338,7 @@ function onClientOpen(ws) {
   });
   ws.sendJson(pcInfo());
   ws.sendJson(overlayInfo());
+  if (phoneInfo) ws.sendJson(phoneInfoMessage());
 
   ws.on('text', (text) => {
     let msg;
@@ -825,11 +1354,12 @@ function onClientOpen(ws) {
     releaseTimer = setTimeout(async () => {
       if (clients.size) return;
       // Окно закрыли во время записи на компьютер — сохраняем файл.
-      if (pc.state !== 'idle') await pcStop('window closed');
+      await pcStop('window closed');
+      if (clients.size) return; // пока телефон досылал остаток, окно открыли снова
       link.stop();
       discovery.stop();
-    }, RELEASE_PHONE_MS);
-    if (EXIT_WHEN_IDLE) scheduleExit(EXIT_IDLE_MS);
+    }, TIMES.release);
+    if (EXIT_WHEN_IDLE) scheduleExit(TIMES.exitIdle);
   });
 }
 
@@ -837,7 +1367,7 @@ function scheduleExit(ms) {
   clearTimeout(exitTimer);
   exitTimer = setTimeout(() => {
     if (clients.size) return;
-    if (pc.state !== 'idle') { scheduleExit(2000); return; } // сначала дописываем файл
+    if (pc.state !== 'idle' || unfinished.size) { scheduleExit(2000); return; } // сначала дописываем файлы
     if (tk.job) { scheduleExit(2000); return; } // и дожидаемся бегущей строки в готовом видео
     log('no windows, exiting');
     process.exit(0);
@@ -845,12 +1375,24 @@ function scheduleExit(ms) {
 }
 
 // Раз в секунду — время и состояние записи на компьютер.
+let tickAt = clock();
 setInterval(() => {
-  if (pc.state !== 'recording') return;
-  if (link.state === 'connected' && Date.now() - pc.phoneSeenAt > PC_PHONE_GONE_MS) {
-    log('phone stopped pc recording by itself');
-    pcStop('phone');
-    return;
+  const now = clock();
+  const pause = now - tickAt;
+  tickAt = now;
+  if (pc.state !== 'recording' && pc.state !== 'saving') return;
+  if (pause > TIMES.pcSlept && pc.state === 'recording') {
+    // Компьютер спал, и телефон давно перестал снимать. «Продолжить» значило бы снова включить съёмку без ведома
+    // человека, а в видео получить неподвижную картинку на всё время сна.
+    pcStop('slept');
+    pcOweStop();
+  } else if (pause > 3000) {
+    // Сервер «замирал» (короткий сон, не ответивший диск): то, что телефон прислал за это время, ещё не
+    // прочитано, и по часам кажется, будто он пропал.
+    pc.phoneSeenAt = now;
+    pc.watchFrom = now;
+  } else if (pc.state === 'recording') {
+    pcWatch();
   }
   if (clients.size) broadcastPc();
 }, 1000).unref();
@@ -874,6 +1416,14 @@ const allowedOrigins = new Set([
   `http://127.0.0.1:${HTTP_PORT}`,
   `http://localhost:${HTTP_PORT}`,
 ]);
+
+/** Обращаются к нашему адресу, а не к чужому имени, которое кто-то направил на этот компьютер. */
+const ourHost = (req) => allowedOrigins.has(`http://${String(req.headers.host || '').toLowerCase()}`);
+
+/** Адрес запроса; null — в нём бессмыслица («//», «http://» и подобное сервер ронять не должны). */
+function parseUrl(req) {
+  try { return new URL(`http://localhost${req.url.startsWith('/') ? req.url : '/'}`); } catch { return null; }
+}
 
 /**
  * Запрос пришёл из нашего окна, а не с чужого сайта, открытого в браузере: браузер помечает
@@ -951,7 +1501,20 @@ async function overlayHttp(req, res, url) {
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  try {
+    serveHttp(req, res);
+  } catch (e) { // неудачный запрос — не повод прерывать запись
+    log('http', e.stack || e);
+    try { res.writeHead(500).end(); } catch { /* ответ уже начат */ }
+  }
+});
+
+function serveHttp(req, res) {
+  if (!ourHost(req)) { res.writeHead(403).end(); return; }
+  const url = parseUrl(req);
+  if (!url) { res.writeHead(400).end(); return; }
+  // Программу запускают снова, а сервер как раз собирался завершиться: даём окну время открыться.
+  if (EXIT_WHEN_IDLE && !clients.size && (url.pathname === '/' || url.pathname === '/api/ping')) scheduleExit(TIMES.firstWindow);
   if (url.pathname === '/api/quit') {
     // Программа запуска останавливает сервер перед обновлением или удалением программы.
     if (req.method !== 'POST' || !fromOurWindow(req, true)) { res.writeHead(403).end(); return; }
@@ -960,7 +1523,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === '/api/ticker/run') {
-    tickerRun(req, res).catch((e) => { log('ticker http', e.stack || e); try { res.writeHead(500).end(); } catch { /* */ } });
+    ffmpegKnown.then(() => tickerRun(req, res)).catch((e) => { log('ticker http', e.stack || e); try { res.writeHead(500).end(); } catch { /* */ } });
     return;
   }
   if (url.pathname.startsWith('/api/overlay/')) {
@@ -969,11 +1532,14 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/api/ping') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ app: 'vsd-monitor', version: VERSION, windows: clients.size, recording: pc.state }));
+    // saving — и когда в фоне ещё дописывается прошлая запись: завершать программу рано.
+    const recording = pc.state === 'idle' && unfinished.size ? 'saving' : pc.state;
+    res.end(JSON.stringify({ app: 'vsd-monitor', version: VERSION, windows: clients.size, recording }));
     return;
   }
   let rel;
   try { rel = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname); } catch { res.writeHead(400).end(); return; }
+  if (rel.includes('\0')) { res.writeHead(400).end(); return; }
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403).end(); return; }
   fs.readFile(file, (err, data) => {
@@ -982,16 +1548,25 @@ const server = http.createServer((req, res) => {
       'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
       'X-Content-Type-Options': 'nosniff',
+      // Чужая страница не может показать наше окно внутри себя и подсунуть его кнопки под щелчок.
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'",
     });
     res.end(data);
   });
-});
+}
+
+// Обычные 5 секунд иногда кончались ровно тогда, когда окно отправляло следующий запрос, и он терялся.
+server.keepAliveTimeout = 60000;
 
 server.on('upgrade', (req, socket) => {
-  const url = new URL(req.url, 'http://localhost');
+  // С этой минуты за соединение отвечаем мы: без обработчика его внезапный обрыв завершил бы сервер.
+  socket.on('error', () => socket.destroy());
+  const url = parseUrl(req);
   // Защита: подключаться к серверу может только наше окно, а не чужие сайты в браузере.
-  if (url.pathname !== '/ws' || !allowedOrigins.has(req.headers.origin)) {
+  if (!url || url.pathname !== '/ws' || !ourHost(req) || !allowedOrigins.has(req.headers.origin)) {
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+    setTimeout(() => socket.destroy(), 1000).unref();
     return;
   }
   const ws = acceptUpgrade(req, socket);
@@ -1008,15 +1583,10 @@ server.on('error', (e) => {
 
 server.listen(HTTP_PORT, '127.0.0.1', () => {
   log(`Монитор камеры ${VERSION}: http://127.0.0.1:${HTTP_PORT}/  (данные: ${DATA_DIR})`);
-  if (EXIT_WHEN_IDLE) {
-    // Если окно так и не открылось — не висим в фоне вечно.
-    exitTimer = setTimeout(() => { if (!clients.size) { log('no window opened, exiting'); process.exit(0); } }, 60000);
-  }
+  detectFfmpeg();
+  // Если окно так и не открылось — не висим в фоне вечно.
+  if (EXIT_WHEN_IDLE) scheduleExit(TIMES.firstWindow);
 });
 
-async function shutdown() {
-  if (pc.state !== 'idle') await pcStop('shutdown');
-  link.stop();
-  process.exit(0);
-}
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { shutdown(); });
+// Ctrl+C или закрытое окно терминала, из которого программу запустили: сначала дописываем файлы.
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { quitServer().catch(() => process.exit(0)); });

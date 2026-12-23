@@ -95,7 +95,7 @@ test.before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsd-ctl-'));
   recordDir = path.join(dataDir, 'Видео записи');
   server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js'), '--port', String(HTTP_PORT), '--no-discovery'], {
-    env: { ...process.env, VSD_DATA_DIR: dataDir, VSD_RECORD_DIR: recordDir }, stdio: 'ignore',
+    env: { ...process.env, VSD_DATA_DIR: dataDir, VSD_RECORD_DIR: recordDir, VSD_KEEP_AWAKE: '0' }, stdio: 'ignore',
   });
   for (let i = 0; i < 100; i++) {
     const ok = await fetch(`${ORIGIN}/api/ping`).then((r) => r.json()).catch(() => null);

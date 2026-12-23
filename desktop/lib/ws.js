@@ -17,6 +17,9 @@ class WsConnection extends EventEmitter {
     this.open = true;
     socket.setNoDelay(true);
     socket.on('data', (d) => this._onData(d));
+    // Окно закрыло только свою сторону (например, его процесс завершили): само соединение не закроется,
+    // а окно так и считалось бы открытым.
+    socket.on('end', () => this.close());
     socket.on('close', () => this._closed());
     socket.on('error', () => this._closed());
   }
