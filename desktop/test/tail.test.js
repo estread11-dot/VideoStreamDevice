@@ -118,7 +118,7 @@ describe('остаток записи', { skip, concurrency: true }, () => {
     phone.mute();
     const { lastSaved, message } = await w.stop();
     assert.ok((await look(lastSaved.file)).video > 3);
-    assert.equal(message, '');
+    assert.match(message, /^Конец записи с телефона не пришёл/);
     await w.until(() => phone.state === 'idle', 6000, 'phone stopped');
     assert.deepEqual(actions(phone), [1, 0]);
   });

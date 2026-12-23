@@ -270,13 +270,16 @@ link.on('partial', () => { // один большой кадр по медлен
   if (pc.tail) pc.tail.mediaAt = pc.phoneSeenAt;
 });
 link.on('audio', (a) => {
-  if (pc.tail) pc.tail.mediaAt = clock();
+  pc.phoneSeenAt = clock();
+  if (pc.tail) pc.tail.mediaAt = pc.phoneSeenAt;
   if (pc.recorder) pc.recorder.addAudio(a);
   else if (pc.early) pc.early.audio.push(a);
 });
 link.on('video', (v) => {
   if (v.end) { pcVideoEnd(); return; }
-  if (pc.tail) pc.tail.mediaAt = clock();
+  // Телефон мог уже остановить запись (его флаг снят), но ещё досылает снятое: пока видео идёт, он на месте.
+  pc.phoneSeenAt = clock();
+  if (pc.tail) pc.tail.mediaAt = pc.phoneSeenAt;
   if (pc.early) { pcKeepEarly(v); return; }
   if (!pc.recorder) return;
   // Приложение на телефоне перезапустили посреди записи, и видео стало другим: в один файл его не склеить.
@@ -610,6 +613,7 @@ const pc = {
   sound: false,      // телефону разрешён микрофон: звук может быть, даже если сейчас микрофон занят
   early: null,       // пришло раньше, чем телефон сообщил о записи: { config, frames, audio }
   tail: null,        // ждём остаток записи с телефона
+  tailCut: false,    // …но получили его не весь
   released: Promise.resolve(), // обещание: телефон этой записи больше не нужен
   stopOwed: null,    // телефон не получил «стоп»: { address, until }
   phoneBuffers: false, // при обрыве связи телефон продолжает снимать и потом досылает (приложение 0.8+)
@@ -641,7 +645,7 @@ function pcInfo() {
     message: pc.message,
     reports,
     linkLost: !!pc.lostTimer,
-    phoneBuffers: pc.phoneBuffers,
+    phoneBuffers: pc.phoneBuffers && !link.cameraClosed,
     disk: pc.disk,
     dir: recordDir(),
     request: pc.request,
@@ -929,7 +933,7 @@ function pcReceiveTail() {
       pc.tail = null;
       clearInterval(timer);
       log(`tail received in ${Math.round(clock() - from)} ms:`, why);
-      if (!whole) pcOweStop(); // связь уже не работала, когда мы просили остановиться
+      if (!whole) { pc.tailCut = true; pcOweStop(); } // связь уже не работала, когда мы просили остановиться
       resolve();
     };
     pc.tail = tail;
@@ -945,13 +949,14 @@ const NO_TAIL = new Set(['lost', 'disconnected', 'slept', 'failed']);
  * @param whole всё снятое уже передано
  */
 function pcStop(reason, whole = false) {
-  pc.preparing = null;
+  if (pc.preparing) { pc.preparing = null; broadcastPc(); } // запись отменили раньше, чем она началась
   if (pc.state === 'starting') { pcCancelStart(''); return Promise.resolve(); }
   if (pc.state !== 'recording') return pc.released;
   log('pc recording stopping:', reason);
   clearTimeout(pc.lostTimer);
   pc.lostTimer = null;
   const told = whole || pcTellPhoneToStop(); // телефон перестанет снимать и подаст сигнал
+  pc.tailCut = !told && pc.phoneBuffers; // снятое без связи осталось на телефоне
   pc.phase = 'receiving';
   pc.progress = 0;
   pc.released = told && !whole && !NO_TAIL.has(reason) ? pcReceiveTail() : Promise.resolve();
@@ -998,6 +1003,7 @@ async function pcSave(reason) {
   const text = [];
   if (failure) text.push(`Запись прервалась. ${failure}`);
   if (PC_STOPPED[reason]) text.push(PC_STOPPED[reason]);
+  if (pc.tailCut && !NO_TAIL.has(reason)) text.push('Конец записи с телефона не пришёл: связь прервалась.');
   // Телефон обычно тут же объясняет, что случилось; давнее пояснение к делу не относится.
   const explained = pc.notice && pc.notice.at > Math.max(pc.askedAt, clock() - 60000);
   if ((reason === 'phone' || reason === 'novideo') && explained) text.push(`Сообщение телефона: «${pc.notice.text}»`);
@@ -1186,6 +1192,7 @@ async function useRecordDir(dir) {
   if (problem) { warn(`Нельзя использовать папку «${dir}»: ${problem}.`); return; }
   config.recordDir = dir;
   saveConfig(config);
+  if (pc.state !== 'idle') warn('Эта запись сохранится в прежней папке, а следующие — в новой.');
   await checkDisk();
   broadcastPc();
 }
@@ -1345,6 +1352,7 @@ function onClientOpen(ws) {
     state: link.state,
     detail: link.detail,
     host: link.host,
+    closed: link.cameraClosed,
     phones: discovery.list,
     status: lastStatus,
     computer: os.hostname(),

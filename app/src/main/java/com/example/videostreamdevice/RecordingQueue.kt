@@ -33,6 +33,8 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
     /** Следующим можно принять только ключевой кадр: без него остальные не раскодировать. */
     private var needKey = true
     private var opened = false
+    /** Запись остановлена, но её конец ждёт компьютер, с которым пропала связь. */
+    private var keepRest = false
     /** Время первого кадра нынешней записи. */
     private var firstUs = NO_FRAMES
     private var owner: Any? = null
@@ -52,16 +54,19 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
 
     /**
      * Запись [id] остановлена: новое не принимается, получателю досылается остаток и отметка конца.
-     * Если получатель сейчас без связи, остаток ждёт его возвращения или [clear].
+     * @param keep получатель сейчас без связи, но ещё может вернуться: остаток ждёт его до [clear]
      */
-    @Synchronized fun finish(id: Int) {
+    @Synchronized fun finish(id: Int, keep: Boolean = false) {
         if (!opened || id != current) return
+        if (owner == null && !keep) { clear(); return }
         opened = false
+        keepRest = keep
         video.addLast(Video(0, Protocol.VIDEO_END, 0, 0, 0, ByteArray(0)))
     }
 
     @Synchronized fun clear() {
         opened = false
+        keepRest = false
         firstUs = NO_FRAMES
         owner = null
         config = null
@@ -71,8 +76,8 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
         videoBytes = 0; sentBytes = 0
     }
 
-    /** Запись идёт, или от остановленной ещё остался неотправленный конец. */
-    @get:Synchronized val canResume: Boolean get() = opened || video.isNotEmpty()
+    /** Запись идёт, или конец остановленной ещё ждёт компьютер. */
+    @get:Synchronized val canResume: Boolean get() = opened || keepRest
 
     /** Кадр с таким временем — из нынешней записи: компьютер, у которого он есть, её уже получал. */
     @Synchronized fun covers(ptsUs: Long): Boolean = opened && firstUs != NO_FRAMES && ptsUs >= firstUs
@@ -85,12 +90,14 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
     @Synchronized fun attach(newOwner: Any, receivedUs: Long = NOT_TOLD): Boolean {
         owner = newOwner
         val told = receivedUs != NOT_TOLD
-        val last = if (!told) -1 else sentVideo.indexOfLast { !it.isConfig && it.ptsUs <= receivedUs }
+        val last = if (!told) -1 else sentVideo.indexOfLast { !it.isConfig && !it.isEnd && it.ptsUs <= receivedUs }
         val again = when {
             !told -> emptyList()
             last >= 0 -> sentVideo.drop(last + 1) // продолжаем ровно с места обрыва
             else -> sentVideo.toList()
         }
+        // Параметры кодека пойдут первыми; те же, что не успели отправить в прошлый раз, повторять незачем.
+        if (config != null && video.firstOrNull() === config) videoBytes -= video.removeFirst().data.size
         for (v in again.asReversed()) if (!v.isConfig) { video.addFirst(v); videoBytes += v.data.size }
         if (last < 0) while (video.isNotEmpty() && !video.first().isKey && !video.first().isEnd) {
             videoBytes -= video.removeFirst().data.size
@@ -109,8 +116,8 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
         return !needKey
     }
 
-    /** Связь с получателем пропала: копим до [attach] (а если запись уже остановлена — досылать некому). */
-    @Synchronized fun detach() { if (opened) owner = null else clear() }
+    /** Связь с получателем пропала: копим до [attach] (а если запись уже остановлена и его не ждут — досылать некому). */
+    @Synchronized fun detach() { if (opened || keepRest) owner = null else clear() }
 
     @Synchronized fun offerAudio(a: Audio) {
         if (!opened) return
@@ -153,7 +160,7 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
         if (owner !== who) return null
         val v = video.removeFirstOrNull() ?: return null
         videoBytes -= v.data.size
-        if (v.isEnd) { clear(); return v }
+        if (v.isEnd && !keepRest) { clear(); return v }
         sentVideo.addLast(v)
         sentBytes += v.data.size
         while (sentBytes > SENT_VIDEO_BYTES && sentVideo.size > 1) sentBytes -= sentVideo.removeFirst().data.size

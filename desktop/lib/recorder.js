@@ -57,29 +57,50 @@ const FF_OPTS = { timeout: 10000, windowsHide: true, encoding: 'utf8', maxBuffer
 const FF_ENCODERS = ['-hide_banner', '-encoders'];
 const FF_HELP = ['-hide_banner', '-h', 'long'];
 
-function describeFfmpeg(file, version, encoders, help) {
+/**
+ * Параметры, с которыми запись лучше, но можно и без них. От версии к версии FFmpeg они меняются (в 9-й размер очереди
+ * стал относиться только к выходному файлу), а из-за одного неподходящего он вообще не запускается. Поэтому спрашиваем
+ * его самого: открываем с каждым параметром крошечное видео.
+ */
+const OPTIONAL = {
+  rotation: ['-display_rotation:v:0', '90'],     // пометка поворота (появилась в версии 6)
+  inputQueue: ['-thread_queue_size', '64'],      // очередь побольше для входящих данных
+  longGaps: ['-dts_delta_threshold', '1000000'], // долгий пропуск в видео — не ошибка
+};
+const probeArgs = (option) => ['-hide_banner', '-loglevel', 'error', '-nostdin', ...option,
+  '-f', 'lavfi', '-i', 'color=size=16x16:duration=0.04', '-f', 'null', '-'];
+
+/** @param accepts какие из OPTIONAL подошли; null — проверить не удалось (в этом FFmpeg нет lavfi), судим по справке */
+function describeFfmpeg(file, version, encoders, help, accepts) {
   const m = /ffmpeg version (\S+)/.exec(version);
   const has = (name) => new RegExp(`\\s${name}\\s`).test(encoders);
   const videoEncoder = ['libx264', 'h264_mf'].find(has) || 'mpeg4';
   return {
     ok: true, path: file, version: m ? m[1] : '?', videoEncoder, audioEncoder: has('aac') ? 'aac' : null,
-    rotation: /^\s*-display_rotation\b/m.test(help), // пометка поворота: в FFmpeg до версии 6 такого параметра нет
+    ...(accepts || { rotation: /^\s*-display_rotation\b/m.test(help), inputQueue: false, longGaps: /^\s*-dts_delta_threshold\b/m.test(help) }),
   };
 }
 
 function tryFfmpeg(file) {
   const ask = (args) => execFileSync(file, args, { ...FF_OPTS, stdio: ['ignore', 'pipe', 'ignore'] });
   const orEmpty = (args) => { try { return ask(args); } catch { return ''; } }; // старые сборки
-  return describeFfmpeg(file, ask(['-hide_banner', '-version']), orEmpty(FF_ENCODERS), orEmpty(FF_HELP));
+  const works = (option) => { try { ask(probeArgs(option)); return true; } catch { return false; } };
+  const version = ask(['-hide_banner', '-version']);
+  const accepts = works([]) ? Object.fromEntries(Object.entries(OPTIONAL).map(([name, option]) => [name, works(option)])) : null;
+  return describeFfmpeg(file, version, orEmpty(FF_ENCODERS), orEmpty(FF_HELP), accepts);
 }
 
 async function tryFfmpegAsync(file) {
   const ask = (args) => new Promise((resolve, reject) => {
     execFile(file, args, FF_OPTS, (err, out) => (err ? reject(err) : resolve(out)));
   });
+  const works = (option) => ask(probeArgs(option)).then(() => true, () => false);
   const version = await ask(['-hide_banner', '-version']);
-  const [encoders, help] = await Promise.all([FF_ENCODERS, FF_HELP].map((args) => ask(args).catch(() => '')));
-  return describeFfmpeg(file, version, encoders, help);
+  const names = Object.keys(OPTIONAL);
+  const [encoders, help, any, ...fits] = await Promise.all([
+    ...[FF_ENCODERS, FF_HELP].map((args) => ask(args).catch(() => '')), works([]), ...names.map((name) => works(OPTIONAL[name])),
+  ]);
+  return describeFfmpeg(file, version, encoders, help, any ? Object.fromEntries(names.map((name, i) => [name, fits[i]])) : null);
 }
 
 /** Где искать FFmpeg: путь из настроек, PATH, типичные места установки (winget, choco, scoop, C:\ffmpeg). */
@@ -107,7 +128,7 @@ function ffmpegCandidates(configured) {
 }
 
 const noFfmpeg = (configured) => ({
-  ok: false, path: '', version: '', videoEncoder: '', audioEncoder: null, rotation: false,
+  ok: false, path: '', version: '', videoEncoder: '', audioEncoder: null, rotation: false, inputQueue: false, longGaps: false,
   error: configured ? `FFmpeg не запускается по пути «${configured}».` : 'FFmpeg не найден.',
 });
 
@@ -174,7 +195,7 @@ function run(file, args, { stuckMs = REMUX_STUCK_MS, onProgress } = {}) {
       tail = lines.pop();
       let changed = false;
       for (const line of lines) {
-        const m = /^(total_size|out_time_us)=(\d+)/.exec(line);
+        const m = /^(total_size|out_time_(?:us|ms))=(\d+)/.exec(line); // в старых версиях «ms» — тоже микросекунды
         if (!m) continue;
         const [key, v] = m[1] === 'total_size' ? ['bytes', Number(m[2])] : ['seconds', Number(m[2]) / 1e6];
         if (v > res[key]) { res[key] = v; changed = true; }
@@ -334,7 +355,7 @@ async function recoverFile(ff, job, opts = {}) {
     what = { ...what, mode: have.encodedHere ? 'jpeg' : 'video', codec: have.codec, rotated: true, keepParams: true };
   }
   const res = await finishFile(ff, what, opts);
-  if (res.file === mp4 && res.seconds < 0.2) { // оборвалась, не успев начаться
+  if (res.file === mp4 && res.seconds < 0.2 && (await describeFile(ff, mp4)).seconds < 0.2) { // оборвалась, не успев начаться
     await fs.promises.rm(mp4, { force: true }).catch(() => {});
     return null;
   }
@@ -730,20 +751,21 @@ class PcRecorder extends EventEmitter {
       audioPort = this.audioServer.address().port;
     }
 
-    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-thread_queue_size', '1024'];
+    const queue = (n) => (this.ff.inputQueue ? ['-thread_queue_size', String(n)] : []);
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...queue(1024)];
     if (this.mode === 'video') {
       // Поворот отмечаем сразу в записываемом файле: он пригодится, если до сборки MP4 дело не дойдёт.
       const ccw = counterClockwise(this.rotation);
       if (ccw && this.ff.rotation) args.push('-display_rotation:v:0', String(ccw));
       // Время кадров всегда верное, даже если был долгий пропуск. Обычно FFmpeg считает скачок больше 10 с
       // ошибкой и «исправляет» его — и дальше видео до конца записи расходилось бы со звуком.
-      args.push('-dts_delta_threshold', '1000000');
+      if (this.ff.longGaps) args.push(...OPTIONAL.longGaps);
       args.push('-probesize', '2M', '-analyzeduration', '1M', '-f', 'mpegts', '-i', 'pipe:0');
     } else {
       args.push('-probesize', '10M', '-analyzeduration', '1M', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', 'pipe:0');
     }
     if (this.withAudio) {
-      args.push('-thread_queue_size', '4096', '-f', 's16le', '-ar', String(this.audioRate), '-ac', '1',
+      args.push(...queue(4096), '-f', 's16le', '-ar', String(this.audioRate), '-ac', '1',
         '-i', `tcp://127.0.0.1:${audioPort}`);
     }
     args.push('-map', '0:v:0');

@@ -39,6 +39,7 @@ const st = {
   wasLinked: false,       // программа пропала, когда телефон был подключён: вернётся — подключимся снова
   interrupted: false,     // программа пропала посреди записи на компьютер
   link: 'idle', detail: '', host: '',
+  closed: false,          // телефон в сети, но экран камеры на нём закрыт
   status: null,
   phone: null,            // заряд, место, увеличение (телефон с приложением 0.8+)
   phoneRecording: false,  // перед обрывом связи телефон записывал в свою память
@@ -131,7 +132,7 @@ function send(obj) { if (st.ws && st.ws.readyState === 1) st.ws.send(JSON.string
 function onJson(m) {
   switch (m.type) {
     case 'hello':
-      st.link = m.state; st.detail = m.detail; st.host = m.host || '';
+      st.link = m.state; st.detail = m.detail; st.host = m.host || ''; st.closed = !!m.closed;
       st.status = m.status;
       renderPhones(m.phones || []);
       if (!ui.host.value) ui.host.value = m.lastHost || '';
@@ -147,7 +148,7 @@ function onJson(m) {
       if (m.state === 'reconnecting' && st.status) {
         st.phoneRecording = (st.status.flags & (F.RECORDING | F.SAVING)) === F.RECORDING;
       } else if (m.state !== 'reconnecting') st.phoneRecording = false;
-      st.link = m.state; st.detail = m.detail; st.host = m.host || st.host;
+      st.link = m.state; st.detail = m.detail; st.host = m.host || st.host; st.closed = !!m.closed;
       if (m.state !== 'connected') { st.status = null; st.phone = null; st.otherPcAt = 0; }
       if (m.state === 'idle') clearPicture();
       break;
@@ -388,7 +389,10 @@ function badgeText(rs) {
 /** Что сообщить поверх картинки, пока связи с телефоном нет. */
 function lostText() {
   let text = st.detail;
-  if (st.pc.state === 'recording') {
+  if (st.closed) {
+    if (st.pc.state === 'recording') text += '\nЕсли камеру не откроют снова, запись на компьютер остановится и сохранится.';
+    else if (st.phoneRecording) text += '\nЕсли на телефоне шла запись, она закончена и сохранена.';
+  } else if (st.pc.state === 'recording') {
     text += st.pc.phoneBuffers
       ? '\nТелефон продолжает снимать: когда связь вернётся, он дошлёт недостающее.'
       : '\nПока связи нет, в видео остаётся последний кадр.';
@@ -408,10 +412,14 @@ function render() {
   const home = ui.connect.hidden ? document.body : ui.messagesHome;
   if (ui.messages.parentNode !== home) home.append(ui.messages);
   if (!st.serverOk) {
-    const again = 'Обычно она сама запускается снова за несколько секунд. Если этого не произошло, закройте окно и откройте программу заново.';
     if (st.interrupted) {
-      ui.connectState.textContent = `Программа перестала отвечать, и запись на компьютер прервалась. То, что успело записаться, не пропало: программа соберёт из этого видео, когда запустится. ${again}`;
-    } else ui.connectState.textContent = now - st.openedAt < 3000 ? '' : `Программа перестала отвечать. ${again}`;
+      ui.connectState.textContent = 'Программа перестала отвечать, и запись на компьютер прервалась. То, что успело записаться, не пропало: '
+        + 'программа соберёт из этого видео, когда запустится. Обычно она сама запускается снова за несколько секунд. Если этого не произошло, '
+        + 'закройте окно и откройте программу заново.';
+    } else {
+      ui.connectState.textContent = now - st.openedAt < 3000 ? ''
+        : 'Программа перестала отвечать. Если это не пройдёт за несколько секунд, закройте окно и откройте программу заново.';
+    }
   } else if (!active) {
     const warn = now < st.warningUntil ? st.warning : '';
     ui.connectState.textContent = warn || (st.detail && st.detail !== 'Отключено.' ? st.detail : '');
@@ -545,7 +553,8 @@ function render() {
   else if (st.link === 'reconnecting') parts.push(`○ Переподключение: ${st.host}`);
   ui.statusText.textContent = parts.join('  •  ');
   renderPhoneInfo();
-  keepScreenOn(st.serverOk && st.link !== 'idle' && st.hasFrame);
+  // Телефон давно пропал, а окно осталось открытым — экрану незачем гореть всю ночь.
+  keepScreenOn(st.serverOk && st.link !== 'idle' && st.hasFrame && now - st.lastFrameAt < 5 * 60000);
   if (typeof overlayPanel !== 'undefined') overlayPanel.renderButton();
 }
 
@@ -636,7 +645,10 @@ function toggleRecording() {
         : { cmd: 'phoneRecord', on: true });
       break;
     case 'phone-starting': case 'phone-recording': send({ cmd: 'phoneRecord', on: false }); break;
-    case 'pc-starting': case 'pc-recording': send({ cmd: 'pcRecord', on: false }); break;
+    case 'pc-starting': case 'pc-recording':
+      if (st.pc.linkLost && st.pc.phoneBuffers && !confirm('Связи с телефоном сейчас нет. Если остановить запись, в видео не попадёт то, что снято после обрыва.\n\nОстановить?')) return;
+      send({ cmd: 'pcRecord', on: false });
+      break;
   }
 }
 

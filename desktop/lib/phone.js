@@ -85,7 +85,7 @@ class PhoneLink extends EventEmitter {
     this.socket = null;
     this.send = null;
     this.attempt = 0;
-    this.refusals = 0;        // отказов в подключении подряд: телефон в сети, но никто не ждёт зрителей
+    this.refusals = 0;        // отказов в подключении подряд: телефон в сети, но никто не ждёт зрителей (см. cameraClosed)
     this.wasConnected = false;
     this.retryTimer = null;
     this.state = 'idle';
@@ -135,19 +135,22 @@ class PhoneLink extends EventEmitter {
     return true;
   }
 
+  /** Телефон в сети, но экран камеры на нём закрыт (а не просто пропала связь). */
+  get cameraClosed() { return this.refusals >= REFUSALS; }
+
   _setState(state, detail) {
     this.state = state;
     this.detail = detail;
-    this.emit('state', { state, detail, host: this.host });
+    this.emit('state', { state, detail, host: this.host, closed: this.cameraClosed });
   }
 
   /** Почему сейчас нет связи и что делать. */
   _trouble() {
     const again = `(попытка ${this.attempt})…`;
-    if (this.refusals >= REFUSALS) {
+    if (this.cameraClosed) {
       return this.wasConnected
         ? `Телефон в сети, но экран камеры на нём закрыт. Откройте на нём «Телефон — камера» ${again}`
-        : `Устройство ${this.host} в сети, но камера на нём не открыта. Откройте на телефоне «Телефон — камера» ${again}`;
+        : `Устройство ${this.host} в сети, но камера на нём не открыта. Откройте на телефоне «Телефон — камера» и сверьте адрес с его экраном ${again}`;
     }
     if (this.wasConnected || this.attempt < 3) return `Нет связи с телефоном. Переподключение ${again}`;
     return `Телефон ${this.host} не отвечает. Откройте на нём «Телефон — камера» и проверьте, что он в той же сети Wi‑Fi, что и компьютер ${again}`;
@@ -217,6 +220,7 @@ class PhoneLink extends EventEmitter {
           announced = true;
           this.attempt = 0; // счётчик попыток сбрасываем, только когда телефон действительно ответил
           this.wasConnected = true;
+          this.refusals = 0;
           this.send = send;
           this._setState('connected', `Подключено к ${host}`);
         }

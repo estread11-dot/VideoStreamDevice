@@ -19,7 +19,7 @@ async function listen(onSocket) {
   const server = net.createServer((s) => { sockets.push(s); s.on('error', () => {}).resume(); onSocket(s, sockets.length); });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   cleanup.push(() => { server.close(); for (const s of sockets) s.destroy(); });
-  return { port: server.address().port, sockets };
+  return { port: server.address().port, server, sockets };
 }
 
 function connect(port, options) {
@@ -41,6 +41,23 @@ test('телефон замолчал: связь признаётся поте�
   const took = at('reconnecting') - at('connected');
   assert.ok(took > 390, `рано: ${Math.round(took)} мс`);
   await waitFor(() => sockets[0].destroyed, 1000, 'старое соединение закрыто');
+});
+
+test('камеру на телефоне закрыли: это не «пропала связь», а закрытый экран камеры', async () => {
+  const { port, server, sockets } = await listen((s) => s.write(message(MSG.STATUS)));
+  const { link, events } = connect(port, { silenceMs: 400 });
+  await waitFor(() => link.state === 'connected', 2000, 'connected');
+  server.close(); // телефон в сети, но никто не ждёт зрителей
+  sockets[0].destroy();
+  await waitFor(() => link.cameraClosed, 10000, 'refused');
+  const last = events.filter(([t]) => t === 'state').at(-1)[1];
+  assert.match(last.detail, /экран камеры на нём закрыт/);
+  assert.equal(last.closed, true);
+  // По новому адресу камеру ещё не открывали.
+  link.connect('127.0.0.1', port);
+  assert.equal(link.cameraClosed, false);
+  await waitFor(() => link.cameraClosed, 10000, 'refused again');
+  assert.match(link.detail, /камера на нём не открыта.*сверьте адрес/);
 });
 
 test('компьютер «замер» сам, а телефон продолжал передавать: связь не рвётся', async () => {

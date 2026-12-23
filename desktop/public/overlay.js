@@ -444,8 +444,8 @@ const overlayPanel = (() => {
 
     el.tickerBox = buildTickerFile();
     body.replaceChildren(el.status, el.locked, el.effect, fields, el.tickerBox,
-      h('p', { class: 'muted ovNote' }, 'Встроенные шрифты — свободная лицензия SIL Open Font License 1.1 (файлы лицензий: ',
-        h('a', { href: 'fonts/licenses/', target: '_blank', text: 'fonts/licenses' }), ').'));
+      h('p', { class: 'muted ovNote' }, 'Встроенные шрифты — свободная лицензия SIL Open Font License 1.1 (',
+        h('a', { href: 'https://github.com/estread11-dot/VideoStreamDevice/tree/main/desktop/public/fonts/licenses', target: '_blank', rel: 'noopener', text: 'тексты лицензий' }), ').'));
     ov.built = true;
   }
 

@@ -37,7 +37,7 @@ function openWindow(t, { hello = {}, pc = {} } = {}) {
     send(text) { this.sent.push(JSON.parse(text)); }
   }
   const w = {
-    ui: ids, doc, sockets, locks: [],
+    ui: ids, doc, sockets, locks: [], questions: [], answer: true,
     get ws() { return sockets.at(-1); },
     /** Команды серверу, кроме подтверждений кадров. */
     commands: () => w.ws.sent.filter((m) => m.cmd !== 'ack'),
@@ -66,7 +66,7 @@ function openWindow(t, { hello = {}, pc = {} } = {}) {
     navigator: { wakeLock: { request: async () => { const lock = { released: false, addEventListener() {}, release: async () => { lock.released = true; } }; w.locks.push(lock); return lock; } } },
     AudioContext: class { constructor() { throw new Error('без звука'); } }, ResizeObserver: class { observe() {} },
     HTMLInputElement: class {}, Element: class {}, DataView, Uint8Array, Blob, createImageBitmap: async () => ({ width: 1280, height: 720, close() {} }),
-    confirm: () => true, prompt: () => null,
+    confirm: (text) => { w.questions.push(text); return w.answer; }, prompt: () => null,
   });
   vm.runInContext(CODE, context);
   w.open();
@@ -104,7 +104,7 @@ test('телефон отключили сами: после перезапус�
   w.say({ type: 'state', state: 'idle', detail: 'Отключено.', host: '' });
   w.tick(4000);
   w.close();
-  assert.match(w.ui.connectState.textContent, /^Программа перестала отвечать\. Обычно/);
+  assert.match(w.ui.connectState.textContent, /^Программа перестала отвечать\. Если это не пройдёт/);
   w.tick(2000);
   w.open();
   w.say({ type: 'hello', version: '1.4.0', lastHost: '192.168.1.23', state: 'idle', detail: '', host: '', phones: [], status: null, computer: 'ПК' });
@@ -199,6 +199,19 @@ test('связь пропала во время записи на компьют
   assert.equal(w.ui.recBadge.textContent, '● НЕТ СВЯЗИ С ТЕЛЕФОНОМ 00:00');
   assert.equal(w.ui.recBadge.classList.contains('lost'), true);
   assert.match(w.ui.notice.textContent, /Телефон продолжает снимать/);
+  // «Стоп» сейчас оставил бы снятое после обрыва на телефоне — спрашиваем.
+  w.answer = false;
+  w.key('KeyR');
+  assert.match(w.questions[0], /не попадёт то, что снято после обрыва/);
+  assert.deepEqual(w.commands(), []);
+  w.answer = true;
+  w.key('KeyR');
+  assert.deepEqual(w.commands(), [{ cmd: 'pcRecord', on: false }]);
+  // Камеру на телефоне закрыли: он уже не снимает.
+  w.say({ type: 'state', state: 'reconnecting', detail: 'Телефон в сети, но экран камеры на нём закрыт.', host: '192.168.1.23', closed: true });
+  assert.match(w.ui.notice.textContent, /Если камеру не откроют снова, запись на компьютер остановится/);
+  assert.doesNotMatch(w.ui.notice.textContent, /продолжает снимать/);
+  w.say({ type: 'state', state: 'reconnecting', detail: 'Нет связи с телефоном.', host: '192.168.1.23', closed: false });
   w.pc({ state: 'recording', startedAt: Date.now(), linkLost: true, phoneBuffers: false }); // приложение 0.7
   assert.match(w.ui.notice.textContent, /остаётся последний кадр/);
   w.pc({ state: 'saving', phase: 'receiving' });
@@ -268,6 +281,7 @@ test('пока видна картинка, экран компьютера не
   assert.equal(w.locks.length, 1);
   w.tick(5000);
   assert.equal(w.locks.length, 1);
-  w.say({ type: 'state', state: 'idle', detail: 'Отключено.', host: '' });
+  assert.equal(w.locks[0].released, false);
+  w.tick(5 * 60000); // телефон выключили, а окно осталось открытым
   assert.equal(w.locks[0].released, true);
 });

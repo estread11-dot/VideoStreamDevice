@@ -97,6 +97,17 @@ describe('запись на компьютер', { skip, concurrency: true }, ()
     assert.match(message, /^Звук с телефона пропадал: без звука \d+ с\.$/);
   });
 
+  test('запись отменили, пока проверялась папка: окно не застревает на «Запуск…»', async (t) => {
+    const { w } = await connected(t);
+    w.json.length = 0;
+    w.send({ cmd: 'pcRecord', on: true });
+    w.send({ cmd: 'pcRecord', on: false });
+    await w.until(() => w.json.some((m) => m.type === 'pc' && m.preparing), 3000, 'preparing');
+    await w.until(() => w.pc() && !w.pc().preparing, 3000, 'cancelled');
+    await sleep(300);
+    assert.deepEqual([w.pc().state, w.pc().preparing], ['idle', false]);
+  });
+
   test('телефон не ответил, а потом «стоп» во время подготовки: запись не начинается, телефон остановлен', async (t) => {
     const { phone, w } = await connected(t, {}, { times: { pcStart: 400 } });
     phone.startDelay = 60000;

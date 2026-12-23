@@ -180,6 +180,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     private var torchDefaultBg: ColorStateList? = null
     private var torchDefaultText: ColorStateList? = null
     private var torchDefaultIcon: ColorStateList? = null
+    private var torchIconPadding = 0
 
     // Запись на компьютер.
     private var pcState = PcState.IDLE
@@ -194,8 +195,6 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     private var pcViewer = 0
     /** Запись на компьютер просят, а камера ещё открывается: начнём, как только она будет готова. */
     private var pcAwaitCamera = false
-    /** Запись остановили кнопкой на телефоне, пока компьютер был без связи: вернувшись, он её не возобновит. */
-    private var pcStoppedHere = false
     /** Сжатие для записи на компьютер: Protocol.PC_CODEC_H264 или PC_CODEC_HEVC. */
     @Volatile private var pcCodec = Protocol.PC_CODEC_H264
     /** Номер записи на компьютер (см. StreamServer.startRecording). */
@@ -339,6 +338,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         torchDefaultBg = binding.btnTorch.backgroundTintList
         torchDefaultText = binding.btnTorch.textColors
         torchDefaultIcon = binding.btnTorch.iconTint
+        torchIconPadding = binding.btnTorch.iconPadding
 
         binding.btnRecord.setOnClickListener {
             when {
@@ -393,7 +393,11 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     private val backGuard = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             val now = SystemClock.elapsedRealtime()
-            if (now - backPressedAt <= BACK_TWICE_MS) { finish(); return }
+            if (now - backPressedAt <= BACK_TWICE_MS) {
+                if (pcState != PcState.IDLE) pcStoppedAt = now
+                finish()
+                return
+            }
             backPressedAt = now
             showMessage("Идёт запись. Чтобы остановить её и выйти, нажмите «Назад» ещё раз.", hideAfterMs = BACK_TWICE_MS)
         }
@@ -839,8 +843,11 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         return null
     }
 
-    /** Остановить кодировщик — в потоке анализатора, чтобы не столкнуться с подачей кадра. */
-    private fun stopEncoder() {
+    /**
+     * Остановить кодировщик — в потоке анализатора, чтобы не столкнуться с подачей кадра.
+     * @param keepRest компьютер сейчас без связи: снятое ждёт его возвращения
+     */
+    private fun stopEncoder(keepRest: Boolean = false) {
         pcEncodeWanted = false
         val id = pcRecordingId
         try {
@@ -848,7 +855,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
                 videoEncoder?.stop()
                 videoEncoder = null
                 encoderFailures = 0
-                server.finishRecording(id) // компьютеру досылается всё, что уже снято
+                server.finishRecording(id, keepRest) // компьютеру досылается всё, что уже снято
             }
         } catch (_: Exception) {}
     }
@@ -1806,7 +1813,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
                 if (pcState == PcState.SUSPENDED) { mic.stop(); stopEncoder(); rotationFrozen = false }
                 main.removeCallbacks(pcSuspendTimeout)
                 main.removeCallbacks(dropPcRest)
-                pcStoppedHere = false
+                pcStoppedAt = 0L
                 pcState = PcState.STARTING
                 pcViewer = viewer
                 pcHeight = height
@@ -1819,12 +1826,14 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             }
             2 -> {
                 // Компьютер переподключился и продолжает ту же запись — без сигнала.
-                if (pcState == PcState.IDLE && pcStoppedHere) {
-                    if (server.resumeRecording(viewer)) { // досылаем снятое без него
+                if (pcState == PcState.IDLE && pcStoppedAt != 0L && SystemClock.elapsedRealtime() - pcStoppedAt < PC_STOPPED_MS) {
+                    // Эту запись остановил человек у телефона: досылаем снятое, но съёмку сами не возобновляем.
+                    if (server.resumeRecording(viewer)) {
                         main.removeCallbacks(dropPcRest)
+                        main.postDelayed(dropPcRest, PC_SUSPEND_MS)
                         showMessage("Компьютер вернулся на связь и получает остаток записи.", hideAfterMs = 6_000)
                     }
-                    server.notice(viewer, "Запись остановили кнопкой на телефоне.")
+                    server.notice(viewer, "Запись остановили на телефоне.")
                     return
                 }
                 if (pcState == PcState.ACTIVE && viewer != pcViewer && server.hasPartOfRecording(viewer)) {
@@ -1911,14 +1920,19 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
 
     /** «Остановить запись», пока компьютер без связи. Снятое ждёт его ещё полминуты, но съёмка не возобновится. */
     private fun stopWithoutComputer() {
-        pcStoppedHere = true
+        pcStoppedAt = SystemClock.elapsedRealtime()
         stopPcRecording(chime = true, keepRest = true)
         main.postDelayed(dropPcRest, PC_SUSPEND_MS)
-        showMessage("Запись остановлена. Если компьютер вернётся на связь в ближайшие 30 секунд, он получит всё, что снято без него.",
-            hideAfterMs = PC_SUSPEND_MS)
+        showMessage("Запись остановлена. Не закрывайте камеру ещё несколько секунд: если компьютер скоро вернётся на связь, " +
+            "он получит и то, что снято без него.", hideAfterMs = PC_SUSPEND_MS)
     }
 
-    private val dropPcRest = Runnable { server.dropRecording() }
+    private val dropPcRest = object : Runnable {
+        override fun run() {
+            if (server.delivering) main.postDelayed(this, PC_SUSPEND_MS) // медленная сеть: пусть заберёт всё
+            else server.dropRecording()
+        }
+    }
 
     private val pcSuspendTimeout = Runnable {
         stopPcRecording(chime = true)
@@ -1931,12 +1945,11 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         main.removeCallbacks(pcSuspendTimeout)
         pcAwaitCamera = false
         if (pcState == PcState.IDLE) return
-        if (pcState == PcState.SUSPENDED && !keepRest) server.dropRecording()
         pcState = PcState.IDLE
         pcViewer = 0
         if (!isRecording) tickerZeroMs = 0L
         mic.stop()
-        stopEncoder()
+        stopEncoder(keepRest)
         pcHeight = 0
         pcVideoSize = ""
         analysisEncoder.quality = JPEG_QUALITY_PREVIEW
@@ -2043,13 +2056,17 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         val torch = binding.btnTorch
         torch.isEnabled = hasFlash && camera != null && !testing
         // Кнопка честно показывает, если камера сообщает, что фонарик на самом деле не горит.
-        // На узком экране длинная подпись отняла бы место у кнопки записи.
-        val narrow = resources.configuration.screenWidthDp < 480
-        torch.setText(when {
-            torchProblem() -> if (narrow) R.string.torch_not_lit_short else R.string.torch_not_lit
-            torchOn -> if (narrow) R.string.torch_on_short else R.string.torch_on
-            else -> R.string.torch
-        })
+        // На узком экране длинная подпись отняла бы место у кнопки записи, а при очень крупном шрифте — и короткая:
+        // тогда остаётся только значок (горящая подсветка видна по цвету кнопки).
+        val room = resources.configuration.run { screenWidthDp / fontScale }
+        val full = getString(if (torchProblem()) R.string.torch_not_lit else if (torchOn) R.string.torch_on else R.string.torch)
+        torch.contentDescription = full
+        torch.text = when {
+            room < 320 -> ""
+            room >= 480 || !torchOn && !torchProblem() -> full
+            else -> getString(if (torchProblem()) R.string.torch_not_lit_short else R.string.torch_on_short)
+        }
+        torch.iconPadding = if (room < 320) 0 else torchIconPadding
         if (torchOn) {
             val dark = ColorStateList.valueOf(Color.BLACK)
             torch.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.torch_on))
@@ -2418,6 +2435,12 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         private const val NO_MIC = "Нет доступа к микрофону: видео будет записываться без звука."
         /** Столько ждём компьютер, пропавший во время записи; снятое за это время копится. */
         private const val PC_SUSPEND_MS = 30_000L
+        /**
+         * Когда запись на компьютер остановили на телефоне. Компьютер мог об этом не узнать (не было связи), а экран камеры
+         * могли с тех пор закрыть и открыть: какое-то время его просьбу «продолжить» не выполняем.
+         */
+        private var pcStoppedAt = 0L
+        private const val PC_STOPPED_MS = 60_000L
         private const val JPEG_QUALITY_PREVIEW = 70
         /** Во время записи на компьютер кадры сжимаются слабее — запись чётче. */
         private const val JPEG_QUALITY_RECORD = 85

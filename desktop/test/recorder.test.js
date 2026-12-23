@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { PcRecorder, recoverFile, remuxArgs, unfinishedFiles } = require('../lib/recorder');
+const { PcRecorder, findFfmpegAsync, recoverFile, remuxArgs, unfinishedFiles } = require('../lib/recorder');
 const {
   ff, hasEncoder, RATE, VIDEO, beep, phoneStream, testStream, tempDir, waitFor, look, decodeErrors, silentSeconds,
 } = require('./fake-phone');
@@ -187,6 +187,25 @@ describe('файл записи', { skip, concurrency: true }, () => {
     await r.rec.stop();
     const p = r.events.progress;
     assert.ok(p.length && p.every((x, i) => x > 0 && x <= 1 && (!i || x >= p[i - 1])), JSON.stringify(p));
+  });
+
+  test('FFmpeg другой версии не знает наших необязательных параметров: запись всё равно идёт', async () => {
+    const r = recorder({ ff: { ...ff, rotation: false, inputQueue: false, longGaps: false } });
+    r.config(streams.h264);
+    r.both(streams.h264, 0, 4);
+    const res = await r.rec.stop();
+    assert.ok(res.ok, res.error);
+    const f = await look(res.file);
+    assert.ok(Math.abs(f.video - 4) < 0.1 && Math.abs(f.audio - 4) < 0.1, `видео ${f.video} с, звук ${f.audio} с`);
+    assert.equal(await decodeErrors(res.file), '');
+  });
+
+  test('подходят ли параметры, выясняем у самого FFmpeg', async () => {
+    const found = await findFfmpegAsync();
+    assert.deepEqual(found, ff, 'оба способа поиска отвечают одинаково');
+    for (const name of ['rotation', 'inputQueue', 'longGaps']) assert.equal(typeof found[name], 'boolean', name);
+    // Программа, которая не FFmpeg: ничего не находим, а не падаем.
+    assert.equal((await findFfmpegAsync(process.execPath)).path === process.execPath, false);
   });
 
   test('новый файл нужен, только если видео стало другим', async () => {

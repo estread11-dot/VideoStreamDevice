@@ -142,14 +142,20 @@ class StreamServer(
     /** У зрителя [viewer] уже есть часть нынешней записи: это тот же компьютер, просто с новым подключением. */
     fun hasPartOfRecording(viewer: Int): Boolean = sessions.any { it.id == viewer && recording.covers(it.receivedUs) }
 
-    /** Запись [id] остановлена. Снятое, но ещё не отправленное досылается, затем приходит отметка конца. */
-    fun finishRecording(id: Int) {
-        recording.finish(id)
+    /**
+     * Запись [id] остановлена. Снятое, но ещё не отправленное досылается, затем приходит отметка конца.
+     * [keep] — компьютер сейчас без связи: остаток ждёт его до [dropRecording].
+     */
+    fun finishRecording(id: Int, keep: Boolean = false) {
+        recording.finish(id, keep)
         recorder?.wake()
     }
 
-    /** Компьютер за остатком записи не вернётся. */
+    /** Остаток записи больше не нужен: компьютер его получил или не вернулся. */
     fun dropRecording() = recording.clear()
+
+    /** Компьютер на связи и ещё не всё забрал. */
+    val delivering: Boolean get() = recorder != null && recording.videoBytes > 0
 
     /** Сколько сжатого видео ждёт отправки, байт. */
     val recordingBacklog: Long get() = recording.videoBytes

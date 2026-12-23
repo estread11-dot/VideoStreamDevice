@@ -13,6 +13,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.IOException
+import java.net.BindException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -372,8 +373,13 @@ class StreamServerTest {
         server.stop()
         assertTrue(c.isClosed())
         assertFalse(server.hasClient)
-        // Порт свободен.
-        ServerSocket().use { it.reuseAddress = true; it.bind(InetSocketAddress(port)) }
+        // Порт свободен (в Linux он освобождается чуть позже, чем закрыт: когда проснётся принимавший подключения поток).
+        waitUntil("порт свободен") {
+            try {
+                ServerSocket().use { it.reuseAddress = true; it.bind(InetSocketAddress(port)) }
+                true
+            } catch (_: BindException) { false }
+        }
     }
 
     @Test fun busyPortIsReportedAndRecovers() {

@@ -44,10 +44,15 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      # Сама программа, а не «заглушка» Chocolatey, которая запускает её отдельным процессом: тесты проверяют и то,
+      # что будет, если FFmpeg внезапно завершить.
       - name: FFmpeg (нужен тестам записи)
-        run: choco install ffmpeg --no-progress -y
+        run: |
+          choco install ffmpeg --no-progress -y
+          (Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName | Add-Content $env:GITHUB_PATH
       - name: Тесты
         run: npm test
         working-directory: desktop
+        timeout-minutes: 10
       - name: Программа запуска
         run: powershell -ExecutionPolicy Bypass -File installer\build.ps1 -SkipSetup

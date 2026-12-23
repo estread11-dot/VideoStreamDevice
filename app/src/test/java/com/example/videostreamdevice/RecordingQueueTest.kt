@@ -135,6 +135,29 @@ class RecordingQueueTest {
         assertFalse(q.canResume)
     }
 
+    /** Запись остановили без компьютера, он вернулся, и связь снова пропала — хоть посреди остатка, хоть перед самым концом. */
+    @Test fun breaksAfterTheStopLoseNothing() {
+        for (sentBefore in listOf(0, 5, 100)) {
+            val q = RecordingQueue()
+            val third = Any()
+            q.open(); q.attach(pc)
+            q.video(config)
+            for (i in 0..50) q.video(frame(i))
+            q.drain(pc, 41)
+            q.detach()
+            for (i in 51..70) q.video(frame(i))
+            q.finish(1, keep = true)
+            q.attach(pcAgain, 35 * 33_333L)
+            q.drain(pcAgain, sentBefore) // ушло с телефона (100 — вместе с отметкой конца), но до компьютера не дошло
+            q.detach()
+            assertTrue(q.canResume)
+            assertTrue(q.attach(third, 35 * 33_333L))
+            assertEquals(listOf(-1) + (36..70) + listOf(-2), q.drain(third))
+            q.clear()
+            assertFalse(q.canResume)
+        }
+    }
+
     @Test fun stoppedWithoutTheComputerTheRestWaitsForIt() {
         val q = RecordingQueue()
         fun record(): Int {
@@ -145,14 +168,13 @@ class RecordingQueueTest {
             q.drain(pc, 41)
             q.detach()
             for (i in 51..70) q.video(frame(i), id)
-            q.finish(id) // «Остановить запись» нажали на телефоне, компьютера на связи нет
+            q.finish(id, keep = true) // «Остановить запись» нажали на телефоне, компьютера на связи нет
             return id
         }
         record()
         assertTrue(q.canResume)
         assertTrue(q.attach(pcAgain, 35 * 33_333L))
         assertEquals(listOf(-1) + (36..70) + listOf(-2), q.drain(pcAgain))
-        assertFalse(q.canResume)
         // Старая программа не сообщает, что получила: ей — конец с ближайшего ключевого кадра.
         record()
         q.attach(pcAgain)
@@ -173,7 +195,7 @@ class RecordingQueueTest {
         for (i in 0..5) q.video(frame(i))
         q.drain(pc)
         q.detach()
-        q.finish(1)
+        q.finish(1, keep = true)
         q.attach(pcAgain) // ключевого кадра уже не будет, но конец записи компьютер узнаёт
         assertEquals(listOf(-1, -2), q.drain(pcAgain))
     }
@@ -253,14 +275,20 @@ class RecordingQueueTest {
                     9 -> if (!linked) { comeBack(); linked = true }
                 }
             }
+            // Запись остановлена, а связь обрывается и дальше — пока компьютер не получит отметку конца.
             repeat(5) { produce() }
             if (linked) q.detach()
             wire.clear()
-            q.finish(id)
-            comeBack()
-            while (true) receive(q.pollVideo(owner) ?: break)
+            q.finish(id, keep = true)
+            while (!ended) {
+                comeBack()
+                val cut = if (rnd.nextInt(4) == 0) Int.MAX_VALUE else rnd.nextInt(1, 60)
+                val sent = generateSequence { q.pollVideo(owner) }.take(cut).toList()
+                sent.take(if (cut == Int.MAX_VALUE) sent.size else rnd.nextInt(sent.size + 1)).forEach { receive(it) }
+                q.detach()
+            }
             assertEquals("обрывы № $seed", (1..made).toList(), got)
-            assertTrue("обрывы № $seed: нет отметки конца", ended)
+            q.clear()
             assertEquals(0L, q.videoBytes)
         }
     }
@@ -285,6 +313,15 @@ class RecordingQueueTest {
         q.finish(1)
         q.detach() // компьютер отключился, не забрав остаток
         assertEquals(0L, q.videoBytes)
+        assertFalse(q.canResume)
+        // Или пропал чуть раньше, чем запись остановилась.
+        q.open(); q.attach(pc)
+        q.video(config, 2)
+        for (i in 0..40) q.video(frame(i), 2)
+        q.detach()
+        q.finish(2)
+        assertEquals(0L, q.videoBytes)
+        assertFalse(q.canResume)
     }
 
     @Test fun saysWhenNewKeyFrameIsNeeded() {
