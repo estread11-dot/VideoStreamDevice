@@ -1820,7 +1820,10 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             2 -> {
                 // Компьютер переподключился и продолжает ту же запись — без сигнала.
                 if (pcState == PcState.IDLE && pcStoppedHere) {
-                    if (server.resumeRecording(viewer)) main.removeCallbacks(dropPcRest) // досылаем снятое без него
+                    if (server.resumeRecording(viewer)) { // досылаем снятое без него
+                        main.removeCallbacks(dropPcRest)
+                        showMessage("Компьютер вернулся на связь и получает остаток записи.", hideAfterMs = 6_000)
+                    }
                     server.notice(viewer, "Запись остановили кнопкой на телефоне.")
                     return
                 }
