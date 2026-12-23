@@ -25,6 +25,17 @@ class FontInfo(
     val systemFamily: String? = null,
 ) {
     val hasWeights get() = variable || systemFamily != null
+
+    /**
+     * Пределы ползунка насыщенности — в целых сотнях: у своего шрифта они бывают любыми (1…1000, 250…900),
+     * а ползунок с шагом 100 на таких пределах роняет приложение. null — выбирать не из чего.
+     */
+    val weightSteps: IntRange?
+        get() {
+            val lo = (minWeight + 99) / 100 * 100
+            val hi = minOf(maxWeight, 900) / 100 * 100
+            return if (hasWeights && hi > lo) lo..hi else null
+        }
 }
 
 /**
@@ -58,7 +69,9 @@ object FontCatalog {
     )
 
     private val cache = HashMap<String, Typeface>()
-    @Volatile private var customInfo: FontInfo? = null
+    /** Сведения о своём шрифте и номер его замены (OverlayStore.fontRev), для которого они прочитаны. */
+    private class Custom(val rev: Int, val info: FontInfo)
+    @Volatile private var customInfo: Custom? = null
 
     /** Все шрифты для выбора: встроенные, системные и свой (если загружен). */
     fun all(ctx: Context): List<FontInfo> {
@@ -71,13 +84,14 @@ object FontCatalog {
 
     private fun custom(ctx: Context): FontInfo? {
         OverlayStore.init(ctx)
+        val rev = OverlayStore.fontRev // до чтения файла: если шрифт заменят, пока читаем, прочитанное не запомнится
         val name = OverlayStore.customFontName ?: return null
-        customInfo?.let { return it }
+        customInfo?.let { if (it.rev == rev) return it.info }
         val f = OverlayStore.customFontFile(ctx)
         if (!f.exists()) return null
         val axis = try { weightAxis(f) } catch (e: Exception) { null }
         val info = FontInfo(CUSTOM_ID, name, "свой шрифт", axis?.first ?: 400, axis?.second ?: 400, axis != null)
-        customInfo = info
+        customInfo = Custom(rev, info)
         return info
     }
 
@@ -180,7 +194,8 @@ object FontCatalog {
                 val min = raf.readInt() / 65536
                 raf.readInt() // по умолчанию
                 val max = raf.readInt() / 65536
-                return@use min.coerceIn(1, 1000) to max.coerceIn(1, 1000)
+                // В испорченном файле пределы бывают перепутаны.
+                return@use minOf(min, max).coerceIn(1, 1000) to maxOf(min, max).coerceIn(1, 1000)
             }
         }
         null

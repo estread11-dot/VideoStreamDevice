@@ -3,6 +3,7 @@ package com.example.videostreamdevice
 import android.app.Dialog
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -20,8 +21,10 @@ import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
@@ -36,6 +39,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -51,25 +56,27 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Выбор картинки логотипа и файла шрифта (регистрируется при создании экрана). */
-class OverlayPicker(activity: ComponentActivity) {
-    private var onImage: ((Uri?) -> Unit)? = null
-    private var onFile: ((Uri?) -> Unit)? = null
+class OverlayPicker(private val activity: ComponentActivity) {
+    /**
+     * Открытая панель — ей и отдаём выбранное. Не обязательно та, что просила: пока человек ищет файл,
+     * Android может закрыть экран приложения и потом создать его заново.
+     */
+    var panel: OverlaySettingsPanel? = null
     private val imageLauncher = activity.registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        onImage?.invoke(uri); onImage = null
+        if (uri != null) receiver()?.loadLogo(uri)
     }
     private val fileLauncher = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        onFile?.invoke(uri); onFile = null
+        if (uri != null) receiver()?.loadFont(uri)
     }
 
-    fun pickImage(cb: (Uri?) -> Unit) {
-        onImage = cb
-        imageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    private fun receiver(): OverlaySettingsPanel? {
+        if (panel == null) Toast.makeText(activity, "Настройки закрылись. Откройте их и выберите файл снова.", Toast.LENGTH_LONG).show()
+        return panel
     }
 
-    fun pickFile(cb: (Uri?) -> Unit) {
-        onFile = cb
-        fileLauncher.launch(arrayOf("*/*"))
-    }
+    fun pickImage() = imageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
+    fun pickFile() = fileLauncher.launch(arrayOf("*/*"))
 }
 
 /**
@@ -86,6 +93,11 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
     /** Есть изменения, ещё не сохранённые в OverlayStore. */
     private var dirty = false
     private val commit = Runnable { dirty = false; OverlayStore.update(ctx, s) }
+    private var closed = false
+    /** Когда человек последний раз что-то поменял, на панели ли сейчас палец, и открытый из неё список или окошко. */
+    private var editedAt = 0L
+    private var touching = false
+    private var child: Dialog? = null
     private val accent = ContextCompat.getColor(ctx, R.color.accent)
 
     val preview = OverlaySamplePreview(ctx)
@@ -94,46 +106,76 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         orientation = LinearLayout.VERTICAL
         setPadding(px(16), px(8), px(16), px(4))
     }
-    val root = LinearLayout(ctx).apply {
+    val root: LinearLayout = object : LinearLayout(ctx) {
+        override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+            val taken = super.dispatchTouchEvent(e)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> touching = taken
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touching = false
+            }
+            return taken
+        }
+    }.apply {
         orientation = LinearLayout.VERTICAL
         setPadding(px(16), 0, px(16), px(32))
     }
-    private val logoThumb = ImageView(ctx)
-    private val logoInfo = TextView(ctx)
-    private val fontInfo = TextView(ctx)
-    private var fontDelete: View? = null
-    private val fontButtons = ArrayList<() -> Unit>()
+    private lateinit var logoThumb: ImageView
+    private lateinit var logoInfo: TextView
+    private lateinit var fontInfo: TextView
+    private lateinit var fontDelete: View
+    /** Какие логотип и свой шрифт сейчас показаны (номера из OverlayStore). */
+    private var shownLogoRev = 0
+    private var shownFontRev = 0
     /** Настройки поменяли в другом месте (с компьютера) — показать новые. */
     private val storeListener: () -> Unit = { handler.post { onStoreChanged() } }
 
+    /** Переделать панель под новые настройки, но не под руками у человека: пропали бы ползунок или клавиатура. */
+    private val rebuild = object : Runnable {
+        override fun run() {
+            if (busy()) handler.postDelayed(this, REBUILD_MS) else build()
+        }
+    }
+
     init {
         preview.settings = s
-        val screenH = ctx.resources.displayMetrics.heightPixels
-        header.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, min(px(200), screenH * 28 / 100)))
+        header.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         header.addView(toggle(listOf("Горизонтальное видео", "Вертикальное"), if (preview.portrait) 1 else 0) {
             preview.portrait = it == 1
         }, lp(top = 6))
         build()
+        picker.panel = this
         OverlayStore.addListener(storeListener)
     }
 
     private fun onStoreChanged() {
-        refreshLogo()
+        if (closed) return
+        if (OverlayStore.logoRev != shownLogoRev) refreshLogo()
         refreshFontInfo()
         preview.invalidate()
+        if (dirty) return // своя правка вот-вот сохранится, и мы вернёмся сюда
         val now = OverlayStore.settings
-        if (!dirty && now != s) {
-            s = now
-            preview.settings = s
-            root.removeAllViews()
-            fontButtons.clear()
-            build()
-        }
+        if (now == s && OverlayStore.fontRev == shownFontRev) return
+        // Сами значения берём сразу: иначе следующая правка на телефоне вернула бы прежние.
+        s = now
+        preview.settings = s
+        handler.removeCallbacks(rebuild)
+        handler.postDelayed(rebuild, REBUILD_MS)
     }
 
-    /** Панель закрыли. */
+    /** Человек сейчас занят панелью: держит палец, печатает, выбирает шрифт или цвет, только что что-то поменял. */
+    private fun busy(): Boolean {
+        val typing = root.findFocus() is EditText &&
+            ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        return touching || typing || child?.isShowing == true || SystemClock.uptimeMillis() - editedAt < 1500
+    }
+
+    /** Панель закрыли. С этого момента она ничего не меняет, даже если на экране остались её список шрифтов или цвет. */
     fun close() {
         flush()
+        closed = true
+        handler.removeCallbacks(rebuild)
+        child?.dismiss()
+        if (picker.panel === this) picker.panel = null
         OverlayStore.removeListener(storeListener)
         preview.stop()
     }
@@ -141,8 +183,10 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
     private fun px(v: Int) = (v * dp).roundToInt()
 
     private fun update(f: (OverlaySettings) -> OverlaySettings) {
+        if (closed) return
         s = f(s)
         dirty = true
+        editedAt = SystemClock.uptimeMillis()
         preview.settings = s
         handler.removeCallbacks(commit)
         handler.postDelayed(commit, 200)
@@ -160,6 +204,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
     // ---------------- Разметка ----------------
 
     private fun build() {
+        root.removeAllViews()
         root.addView(note("Так надписи будут выглядеть в видео: при записи в телефон и на компьютер, " +
             "а также на мониторе (планшет или компьютер)."), lp(top = 4))
 
@@ -178,11 +223,13 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         // ----- Логотип -----
         val logo = section("Логотип", s.logo.enabled) { on -> update { it.copy(logo = it.logo.copy(enabled = on)) } }
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        logoThumb.scaleType = ImageView.ScaleType.FIT_CENTER
-        logoThumb.background = checker()
+        logoThumb = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = checker()
+        }
         row.addView(logoThumb, LinearLayout.LayoutParams(px(72), px(72)))
         val btns = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        btns.addView(button("Выбрать картинку…", outlined = false) { pickLogo() }, lp(left = 12))
+        btns.addView(button("Выбрать картинку…", outlined = false) { picker.pickImage() }, lp(left = 12))
         btns.addView(button("Убрать", outlined = true) {
             OverlayStore.setLogo(ctx, null)
             refreshLogo()
@@ -190,6 +237,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         }, lp(left = 12))
         row.addView(btns, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         logo.addView(row, lp(top = 4))
+        logoInfo = TextView(ctx)
         logo.addView(logoInfo, lp(top = 4))
         logo.addView(note("Лучше всего — PNG с прозрачным фоном. Подойдут и JPEG, WebP, HEIF (тогда с фоном)."))
         logo.addView(switchRow("Сделать белый фон прозрачным", s.logo.whiteToAlpha) { on ->
@@ -245,7 +293,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
             update { it.copy(ticker = it.ticker.copy(band = on)) }
             bandBox.visibility = if (on) View.VISIBLE else View.GONE
         }, lp(top = 8))
-        bandBox.addView(swatches(s.ticker.bandColor, keepAlpha = true) { c -> update { it.copy(ticker = it.ticker.copy(bandColor = c)) } })
+        bandBox.addView(swatches({ s.ticker.bandColor }, keepAlpha = true) { c -> update { it.copy(ticker = it.ticker.copy(bandColor = c)) } })
         slider(bandBox, "Непрозрачность полосы", 10f, 100f, 5f, Color.alpha(s.ticker.bandColor) / 2.55f, { "${it.roundToInt()} %" }) { v ->
             update { it.copy(ticker = it.ticker.copy(bandColor = withAlpha(it.ticker.bandColor, v))) }
         }
@@ -259,17 +307,14 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
             update { it.copy(margin = v) }
         }
         root.addView(label("Свой шрифт"), lp(top = 12))
+        fontInfo = TextView(ctx)
         root.addView(fontInfo)
         val fontRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        fontRow.addView(button("Загрузить шрифт…", outlined = false) { pickFont() })
-        fontDelete = button("Удалить", outlined = true) {
-            OverlayStore.setCustomFont(ctx, null, null)
-            refreshFontInfo()
-            fontButtons.forEach { it() }
-            preview.invalidate()
-        }
+        fontRow.addView(button("Загрузить шрифт…", outlined = false) { picker.pickFile() })
+        fontDelete = button("Удалить", outlined = true) { OverlayStore.setCustomFont(ctx, null, null) }
         fontRow.addView(fontDelete, lp(left = 8))
         root.addView(fontRow, lp(top = 4))
+        shownFontRev = OverlayStore.fontRev
         refreshFontInfo()
         root.addView(note("Встроенные шрифты: Montserrat, Rubik, Unbounded, Oswald, Playfair Display, Comfortaa, Caveat, " +
             "Lobster, Pacifico, Russo One, Press Start 2P — свободная лицензия SIL Open Font License 1.1."), lp(top = 12))
@@ -288,10 +333,9 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
             fontBtn.isAllCaps = false
             // Насыщенность: плавно — у переменных и системных шрифтов, иначе — «жирный» да/нет.
             weightBox.removeAllViews()
-            if (f.hasWeights && f.maxWeight > f.minWeight) {
-                val w = st.weight.coerceIn(f.minWeight, f.maxWeight).toFloat()
-                slider(weightBox, "Насыщенность", f.minWeight.toFloat(), f.maxWeight.toFloat(), 100f,
-                    (Math.round(w / 100f) * 100f).coerceIn(f.minWeight.toFloat(), f.maxWeight.toFloat()),
+            val steps = f.weightSteps
+            if (steps != null) {
+                slider(weightBox, "Насыщенность", steps.first.toFloat(), steps.last.toFloat(), 100f, st.weight.toFloat(),
                     { "${FontCatalog.weightName(it.roundToInt())} (${it.roundToInt()})" }) { v -> set(get().copy(weight = v.roundToInt())) }
             } else {
                 weightBox.addView(switchRow("Жирный", st.weight >= 600) { on -> set(get().copy(weight = if (on) 700 else 400)) })
@@ -304,7 +348,6 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
                 refreshFont()
             }
         }
-        fontButtons.add { refreshFont() }
         refreshFont()
         parent.addView(fontBtn, lp(top = 2))
         parent.addView(weightBox)
@@ -321,7 +364,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
             set(get().copy(spacing = v / 100f))
         }
         parent.addView(label("Цвет букв"), lp(top = 8))
-        parent.addView(swatches(get().color, keepAlpha = false) { c -> set(get().copy(color = c)) })
+        parent.addView(swatches({ get().color }, keepAlpha = false) { c -> set(get().copy(color = c)) })
 
         val outlineBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         parent.addView(switchRow("Обводка", get().outline) { on ->
@@ -330,7 +373,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         slider(outlineBox, "Толщина обводки", 2f, 30f, 1f, get().outlineWidth.coerceIn(2f, 30f), { "${it.roundToInt()} %" }) { v ->
             set(get().copy(outlineWidth = v))
         }
-        outlineBox.addView(swatches(get().outlineColor, keepAlpha = false) { c -> set(get().copy(outlineColor = c)) })
+        outlineBox.addView(swatches({ get().outlineColor }, keepAlpha = false) { c -> set(get().copy(outlineColor = c)) })
         outlineBox.visibility = if (get().outline) View.VISIBLE else View.GONE
         parent.addView(outlineBox)
         parent.addView(switchRow("Тень", get().shadow) { on -> set(get().copy(shadow = on)) }, lp(top = 4))
@@ -339,7 +382,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
             parent.addView(switchRow("Подложка под текстом", get().plate) { on ->
                 set(get().copy(plate = on)); plateBox.visibility = if (on) View.VISIBLE else View.GONE
             }, lp(top = 4))
-            plateBox.addView(swatches(get().plateColor, keepAlpha = true) { c -> set(get().copy(plateColor = c)) })
+            plateBox.addView(swatches({ get().plateColor }, keepAlpha = true) { c -> set(get().copy(plateColor = c)) })
             slider(plateBox, "Непрозрачность подложки", 10f, 100f, 5f, Color.alpha(get().plateColor) / 2.55f, { "${it.roundToInt()} %" }) { v ->
                 set(get().copy(plateColor = withAlpha(get().plateColor, v)))
             }
@@ -350,44 +393,38 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
 
     // ---------------- Выбор файлов ----------------
 
-    private fun pickLogo() {
-        picker.pickImage { uri ->
-            if (uri == null) return@pickImage
-            thread(name = "vsd-logo") {
-                val err = try {
-                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    OverlayStore.setLogo(ctx, bytes)
-                } catch (e: Exception) {
-                    "Не удалось прочитать файл: ${e.message}"
-                }
-                handler.post {
-                    if (err != null) toast(err)
-                    else if (!s.logo.enabled) update { it.copy(logo = it.logo.copy(enabled = true)) }
-                    refreshLogo()
-                    preview.invalidate()
-                }
-            }
+    fun loadLogo(uri: Uri) = load(uri, { OverlayStore.setLogo(ctx, it) }) { err ->
+        if (err != null) toast(err)
+        else if (!s.logo.enabled && !closed) {
+            update { it.copy(logo = it.logo.copy(enabled = true)) }
+            // Раздел выключили, пока картинка загружалась: его выключатель должен показать, что логотип снова включён.
+            handler.postDelayed(rebuild, REBUILD_MS)
         }
+        refreshLogo()
+        preview.invalidate()
     }
 
-    private fun pickFont() {
-        picker.pickFile { uri ->
-            if (uri == null) return@pickFile
-            thread(name = "vsd-font") {
-                val name = fileName(uri)
-                val err = try {
-                    val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    OverlayStore.setCustomFont(ctx, bytes, name)
-                } catch (e: Exception) {
-                    "Не удалось прочитать файл: ${e.message}"
-                }
-                handler.post {
-                    if (err != null) toast(err) else toast("Шрифт загружен: выберите «${OverlayStore.customFontName}» в списке шрифтов.")
-                    refreshFontInfo()
-                    fontButtons.forEach { it() }
-                    preview.invalidate()
-                }
+    fun loadFont(uri: Uri) = load(uri, { OverlayStore.setCustomFont(ctx, it, fileName(uri)) }) { err ->
+        toast(err ?: "Шрифт загружен: выберите «${OverlayStore.customFontName}» в списке шрифтов.")
+    }
+
+    /**
+     * Прочитать файл и отдать его [store] — в отдельном потоке: он бывает большим или лежит в облаке.
+     * [done] получит текст ошибки или null.
+     */
+    private fun load(uri: Uri, store: (ByteArray) -> String?, done: (String?) -> Unit) {
+        thread(name = "vsd-overlay-file") {
+            val err = try {
+                // Лишний байт — чтобы было видно, что файл больше предела.
+                val bytes = ctx.contentResolver.openInputStream(uri)?.use { readAtMost(it, OverlayStore.MAX_INPUT_BYTES + 1) }
+                if (bytes == null || bytes.isEmpty()) UNREADABLE else store(bytes)
+            } catch (e: OutOfMemoryError) {
+                "Телефону не хватило памяти. Выберите файл поменьше."
+            } catch (e: Exception) {
+                Log.w(TAG, "load", e)
+                UNREADABLE
             }
+            handler.post { done(err) }
         }
     }
 
@@ -398,6 +435,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
     } catch (_: Exception) { null }
 
     private fun refreshLogo() {
+        shownLogoRev = OverlayStore.logoRev
         val f = OverlayStore.logoFile(ctx)
         if (f.exists()) {
             val o = BitmapFactory.Options().apply { inSampleSize = 4 }
@@ -413,7 +451,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
 
     private fun refreshFontInfo() {
         val n = OverlayStore.customFontName
-        fontDelete?.visibility = if (n != null) View.VISIBLE else View.GONE
+        fontDelete.visibility = if (n != null) View.VISIBLE else View.GONE
         fontInfo.text = if (n != null) "Загружен: $n — выбирается в списке шрифтов." else
             "Можно добавить любой шрифт из файла .ttf или .otf (например, скачанный на телефон)."
     }
@@ -433,11 +471,14 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
                 return tv
             }
         }
-        MaterialAlertDialogBuilder(ctx)
+        showChild(MaterialAlertDialogBuilder(ctx)
             .setTitle("Шрифт")
             .setAdapter(adapter) { _, which -> onPick(fonts[which].id) }
-            .setNegativeButton("Отмена", null)
-            .show()
+            .setNegativeButton("Отмена", null))
+    }
+
+    private fun showChild(b: MaterialAlertDialogBuilder) {
+        if (!closed && child?.isShowing != true) child = b.show()
     }
 
     // ---------------- Элементы ----------------
@@ -583,7 +624,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
     }
 
     /** Цвета на выбор; «+» — свой цвет (#RRGGBB). [keepAlpha] — менять только цвет, прозрачность оставить. */
-    private fun swatches(current: Int, keepAlpha: Boolean, onPick: (Int) -> Unit): View {
+    private fun swatches(current: () -> Int, keepAlpha: Boolean, onPick: (Int) -> Unit): View {
         val colors = intArrayOf(
             Color.WHITE, Color.BLACK, 0xFFFFD400.toInt(), 0xFFFF9800.toInt(), 0xFFE53935.toInt(), 0xFFEC407A.toInt(),
             0xFF8E24AA.toInt(), 0xFF1E88E5.toInt(), 0xFF00ACC1.toInt(), 0xFF43A047.toInt(), 0xFF9E9E9E.toInt(),
@@ -591,18 +632,18 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         val scroll = android.widget.HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false }
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         scroll.addView(row)
-        var cur = current
         val views = ArrayList<Pair<View, Int>>()
         fun mark() {
             for ((v, c) in views) {
-                val sel = (c and 0xFFFFFF) == (cur and 0xFFFFFF)
+                val sel = (c and 0xFFFFFF) == (current() and 0xFFFFFF)
                 (v.background as GradientDrawable).setStroke(px(if (sel) 3 else 1), if (sel) accent else 0xFF777777.toInt())
             }
         }
         fun choose(rgb: Int) {
-            cur = if (keepAlpha) (cur and 0xFF000000.toInt()) or (rgb and 0xFFFFFF) else (0xFF000000.toInt() or rgb)
+            // Прозрачность — нынешняя, а не та, что была при открытии: её могли поменять ползунком.
+            val alpha = if (keepAlpha) current() and 0xFF000000.toInt() else 0xFF000000.toInt()
+            onPick(alpha or (rgb and 0xFFFFFF))
             mark()
-            onPick(cur)
         }
         for (c in colors) {
             val v = View(ctx)
@@ -619,11 +660,11 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(px(1), 0xFF777777.toInt()) }
             setOnClickListener {
                 val et = EditText(ctx).apply {
-                    setText(String.format("#%06X", cur and 0xFFFFFF))
+                    setText(String.format("#%06X", current() and 0xFFFFFF))
                     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
                 }
                 val box = FrameLayout(ctx).apply { setPadding(px(24), px(8), px(24), 0); addView(et) }
-                MaterialAlertDialogBuilder(ctx)
+                showChild(MaterialAlertDialogBuilder(ctx)
                     .setTitle("Свой цвет")
                     .setMessage("Код цвета в формате #RRGGBB, например #FF6600")
                     .setView(box)
@@ -631,8 +672,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
                         val c = parseColorOrNull(et.text.toString())
                         if (c == null) toast("Не понял код цвета. Пример: #FF6600") else choose(c)
                     }
-                    .setNegativeButton("Отмена", null)
-                    .show()
+                    .setNegativeButton("Отмена", null))
             }
         }
         row.addView(plus, LinearLayout.LayoutParams(px(34), px(34)).apply { setMargins(px(3), px(6), px(3), px(6)) })
@@ -647,27 +687,44 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
 
     private fun withAlpha(c: Int, percent: Float) = ((percent * 2.55f).roundToInt().coerceIn(0, 255) shl 24) or (c and 0xFFFFFF)
 
+    /** Сообщения — не длиннее 55–60 знаков: Android 12 и новее показывает только две строки, остальное отрезает. */
     private fun toast(text: String) = Toast.makeText(ctx, text, Toast.LENGTH_LONG).show()
 
     companion object {
+        private const val TAG = "OverlayPanel"
+        private const val REBUILD_MS = 300L
+        private const val UNREADABLE = "Файл не открылся. Если он в облаке, сначала скачайте его."
+
         /** Шторка с настройками поверх экрана камеры (камера и трансляция продолжают работать). */
         fun showSheet(activity: ComponentActivity, picker: OverlayPicker): Dialog {
             val panel = OverlaySettingsPanel(activity, picker)
             val scroll = NestedScrollView(activity).apply { addView(panel.root) }
-            val col = LinearLayout(activity).apply {
+            val col = SheetColumn(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(panel.header)
                 addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             }
             val dialog = BottomSheetDialog(activity)
-            dialog.setContentView(col, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                (activity.resources.displayMetrics.heightPixels * 0.92f).toInt()))
+            dialog.setContentView(col, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
             dialog.behavior.skipCollapsed = true
             dialog.setOnDismissListener { panel.close() }
             dialog.show()
             return dialog
         }
+    }
+}
+
+/** Содержимое шторки, высотой почти во весь экран. Телефон могут повернуть, не закрывая её, поэтому высота считается при каждой разметке. */
+private class SheetColumn(ctx: Context) : LinearLayout(ctx) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val h = resolveSize((resources.displayMetrics.heightPixels * 0.92f).toInt(), heightMeasureSpec)
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        requestLayout()
     }
 }
 
@@ -689,6 +746,18 @@ class OverlaySamplePreview(ctx: Context) : View(ctx) {
     private var running = true
 
     fun stop() { running = false }
+
+    /** Высота — доля экрана, каким он повёрнут сейчас: на боку настройкам нужно оставить больше места. */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val dm = resources.displayMetrics
+        setMeasuredDimension(getDefaultSize(suggestedMinimumWidth, widthMeasureSpec),
+            min((200 * dm.density).roundToInt(), dm.heightPixels * 28 / 100))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        requestLayout()
+    }
 
     override fun onDraw(canvas: Canvas) {
         val fw = if (portrait) 1080 else 1920

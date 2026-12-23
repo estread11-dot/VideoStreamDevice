@@ -79,6 +79,28 @@ class OverlayMathTest {
     private fun assertEquals(expected: Int, actual: Int, delta: Int) =
         assertTrue("expected $expected±$delta, got $actual", abs(expected - actual) <= delta)
 
+    /** Большая картинка переводится по частям; результат тот же, что и сразу целиком, при любом повороте. */
+    @Test
+    fun yuvaImageInPartsIsTheSame() {
+        val rnd = Random(3)
+        for ((w, h) in listOf(1 to 1, 7 to 5, YuvaImage.PART to 6, YuvaImage.PART + 1 to 9, 3 * YuvaImage.PART - 3 to 4)) {
+            // Прозрачные, полупрозрачные и сплошные точки вперемешку.
+            val px = IntArray(w * h) { if (rnd.nextInt(3) == 0) 0 else rnd.nextInt() }
+            for (rot in intArrayOf(0, 90, 180, 270)) {
+                val (rp, rw, rh) = OverlayMath.rotateArgb(px, w, h, rot)
+                val whole = YuvaImage.fromArgb(rp, rw, rh, 0.7f)
+                val parts = YuvaImage.fromColumns(w, h, rot, 0.7f) { x, n -> IntArray(n * h) { px[it / n * w + x + it % n] } }
+                val name = "$w×$h, rot $rot"
+                assertEquals(name, whole.w to whole.h, parts.w to parts.h)
+                for ((a, b) in listOf(whole.y to parts.y, whole.u to parts.u, whole.v to parts.v, whole.a to parts.a, whole.ca to parts.ca)) {
+                    org.junit.Assert.assertArrayEquals(name, a, b)
+                }
+                org.junit.Assert.assertArrayEquals(name, whole.rowFrom, parts.rowFrom)
+                org.junit.Assert.assertArrayEquals(name, whole.rowTo, parts.rowTo)
+            }
+        }
+    }
+
     @Test
     fun yuvaImageSkipsTransparentEdges() {
         val w = 6

@@ -88,46 +88,72 @@ class YuvaImage(val w: Int, val h: Int) {
     val u = ByteArray(cw * ch)
     val v = ByteArray(cw * ch)
     val ca = ByteArray(cw * ch)
-    val rowFrom = IntArray(h)
+    val rowFrom = IntArray(h) { w }
     val rowTo = IntArray(h)
 
-    companion object {
-        /** px — неумноженные на прозрачность ARGB (как отдаёт Bitmap.getPixels); opacity — общая прозрачность 0…1. */
-        fun fromArgb(px: IntArray, w: Int, h: Int, opacity: Float): YuvaImage {
-            val img = YuvaImage(w, h)
-            val op = (max(0f, min(1f, opacity)) * 256).toInt()
-            val su = IntArray(img.cw * img.ch)
-            val sv = IntArray(img.cw * img.ch)
-            val sa = IntArray(img.cw * img.ch)
-            for (j in 0 until h) {
-                var from = w
-                var to = 0
-                for (i in 0 until w) {
-                    val c = px[j * w + i]
-                    val alpha = ((c ushr 24) * op) shr 8
-                    if (alpha == 0) continue
-                    val r = (c shr 16) and 0xFF
-                    val g = (c shr 8) and 0xFF
-                    val b = c and 0xFF
-                    val k = j * w + i
-                    img.y[k] = OverlayMath.lumaOf(r, g, b).toByte()
-                    img.a[k] = alpha.toByte()
-                    if (i < from) from = i
-                    to = i + 1
-                    val ck = (j shr 1) * img.cw + (i shr 1)
-                    sa[ck] += alpha
-                    su[ck] += alpha * OverlayMath.cbOf(r, g, b)
-                    sv[ck] += alpha * OverlayMath.crOf(r, g, b)
-                }
-                img.rowFrom[j] = from
-                img.rowTo[j] = to
+    /** Перевести кусок картинки: [px] — точки участка [r]. Начало участка — в чётных координатах, чтобы не разрезать блоки цвета. */
+    private fun put(px: IntArray, r: IRect, opacity: Float) {
+        val op = (max(0f, min(1f, opacity)) * 256).toInt()
+        val pw = (r.w + 1) / 2
+        val su = IntArray(pw * ((r.h + 1) / 2))
+        val sv = IntArray(su.size)
+        val sa = IntArray(su.size)
+        for (j in 0 until r.h) {
+            val row = r.y + j
+            for (i in 0 until r.w) {
+                val c = px[j * r.w + i]
+                val alpha = ((c ushr 24) * op) shr 8
+                if (alpha == 0) continue
+                val red = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                val x = r.x + i
+                val k = row * w + x
+                y[k] = OverlayMath.lumaOf(red, g, b).toByte()
+                a[k] = alpha.toByte()
+                if (x < rowFrom[row]) rowFrom[row] = x
+                if (x >= rowTo[row]) rowTo[row] = x + 1
+                val ck = (j shr 1) * pw + (i shr 1)
+                sa[ck] += alpha
+                su[ck] += alpha * OverlayMath.cbOf(red, g, b)
+                sv[ck] += alpha * OverlayMath.crOf(red, g, b)
             }
-            for (k in sa.indices) {
-                val s = sa[k]
-                if (s == 0) continue
-                img.ca[k] = min(255, (s + 2) / 4).toByte()
-                img.u[k] = (su[k] / s).toByte()
-                img.v[k] = (sv[k] / s).toByte()
+        }
+        for (k in sa.indices) {
+            val s = sa[k]
+            if (s == 0) continue
+            val ck = (r.y / 2 + k / pw) * cw + r.x / 2 + k % pw
+            ca[ck] = min(255, (s + 2) / 4).toByte()
+            u[ck] = (su[k] / s).toByte()
+            v[ck] = (sv[k] / s).toByte()
+        }
+    }
+
+    companion object {
+        /** Ширина куска, по которым переводится большая картинка (чётная). */
+        const val PART = 64
+
+        /** px — неумноженные на прозрачность ARGB (как отдаёт Bitmap.getPixels); opacity — общая прозрачность 0…1. */
+        fun fromArgb(px: IntArray, w: Int, h: Int, opacity: Float): YuvaImage =
+            YuvaImage(w, h).also { it.put(px, IRect(0, 0, w, h), opacity) }
+
+        /**
+         * Прямая картинка w×h -> картинка в ориентации буфера, по частям: длинная бегущая строка целиком
+         * (точки, их повёрнутая копия и суммы цвета) заняла бы в памяти приложения впятеро больше места,
+         * чем готовый результат. [read] отдаёт точки столбцов x … x + n − 1.
+         */
+        fun fromColumns(w: Int, h: Int, rotation: Int, opacity: Float, read: (x: Int, n: Int) -> IntArray): YuvaImage {
+            val (bw, bh) = OverlayMath.displaySize(w, h, rotation)
+            val img = YuvaImage(bw, bh)
+            // Куски отсчитываем от того края, который после поворота окажется началом: их границы тогда чётные.
+            val fromRight = OverlayMath.norm(rotation).let { it == 90 || it == 180 }
+            var done = 0
+            while (done < w) {
+                val n = min(PART, w - done)
+                val x = if (fromRight) w - done - n else done
+                val part = OverlayMath.rotateArgb(read(x, n), n, h, rotation).first
+                img.put(part, OverlayMath.toBuffer(IRect(x, 0, n, h), rotation, w, h), opacity)
+                done += n
             }
             return img
         }
@@ -228,6 +254,115 @@ object YuvBlend {
                 t.v.put(vi, OverlayMath.mix(t.v.get(vi).toInt() and 0xFF, vv, a).toByte())
             }
         }
+    }
+}
+
+/** Размеры текста при каком-то одном размере букв. */
+interface TextMeasure {
+    /** Поля вокруг букв: обводка, тень, подложка. */
+    val padX: Float
+    val padY: Float
+    val lineH: Float
+    fun width(s: String): Float
+}
+
+/** Подпись, разбитая на строки, и размер букв, при котором она помещается на кадре. */
+class TextBlock(val size: Float, val lines: List<String>)
+
+/** Как уместить текст на кадре: размер букв и переносы строк. */
+object TextFit {
+    /** Мельче буквы не делаем: на видео их не прочесть. */
+    const val MIN_SIZE = 8f
+    /**
+     * Бегущая строка — не длиннее стольких коротких сторон кадра (на 1080p это 16200 точек): длиннее она занимает
+     * слишком много памяти. То же правило — в программе на компьютере, чтобы строка в готовом видео вышла такой же.
+     */
+    const val MAX_STRIP = 15
+
+    /**
+     * Размер букв, при котором бегущая строка не шире [limit] точек; [stripWidth] — её ширина при данном размере.
+     * Текст не обрезаем: в конце обычно стоят телефон или адрес сайта.
+     */
+    fun stripSize(wanted: Float, limit: Int, stripWidth: (Float) -> Int): Float {
+        var size = max(MIN_SIZE, wanted)
+        repeat(4) {
+            val w = stripWidth(size)
+            if (w <= limit) return size
+            size = max(MIN_SIZE, floor(size * limit / w))
+        }
+        return size
+    }
+
+    /**
+     * Подпись не шире [maxW] точек. Длинные строки переносим по пробелам. Если этого мало — слово длиннее кадра
+     * или строк слишком много, — берём самые крупные буквы, при которых подпись помещается. Строки, набранные
+     * автором, могут занять всю высоту [maxH], а перенесённые нами — не больше половины: картинка важнее.
+     */
+    fun block(lines: List<String>, wanted: Float, maxW: Int, maxH: Int, at: (Float) -> TextMeasure): TextBlock {
+        fun fit(size: Float): TextBlock? {
+            val m = at(size)
+            val room = maxW - 2 * m.padX
+            val out = lines.flatMap { wrap(it, room, false, m::width) }
+            val top = if (out.size == lines.size) maxH else maxH / 2
+            val ok = out.all { m.width(it) <= room } && out.size * m.lineH + 2 * m.padY <= top
+            return if (ok) TextBlock(size, out) else null
+        }
+        val size = max(MIN_SIZE, wanted)
+        fit(size)?.let { return it }
+        var best: TextBlock? = null
+        var lo = MIN_SIZE.toInt()
+        var hi = ceil(size).toInt() - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) / 2
+            val b = fit(mid.toFloat())
+            if (b != null) { best = b; lo = mid + 1 } else hi = mid - 1
+        }
+        if (best != null) return best
+        // Не помещается даже самыми мелкими буквами: режем и слова.
+        val m = at(MIN_SIZE)
+        return TextBlock(MIN_SIZE, lines.flatMap { wrap(it, maxW - 2 * m.padX, true, m::width) })
+    }
+
+    /** Перенести строку по пробелам на части не шире [room]. Слово, которое шире и само по себе, режем, только если [cutWords]. */
+    fun wrap(line: String, room: Float, cutWords: Boolean, width: (String) -> Float): List<String> {
+        val out = ArrayList<String>()
+        var rest = line
+        while (width(rest) > room) {
+            val end = lineEnd(rest, room, cutWords, width)
+            val next = rest.substring(end).trimStart()
+            if (next.isEmpty()) break
+            out.add(rest.substring(0, end))
+            rest = next
+        }
+        out.add(rest)
+        return out
+    }
+
+    /** Конец последнего слова, до которого [s] помещается в [room]; первое слово берётся в любом случае. */
+    private fun lineEnd(s: String, room: Float, cutWords: Boolean, width: (String) -> Float): Int {
+        var end = 0
+        while (true) {
+            var next = end
+            while (next < s.length && Character.isWhitespace(s[next])) next++
+            while (next < s.length && !Character.isWhitespace(s[next])) next++
+            if (next == end) return end
+            if (width(s.substring(0, next)) > room) {
+                if (end > 0) return end
+                return if (cutWords) cutWord(s, next, room, width) else next
+            }
+            end = next
+        }
+    }
+
+    /** Сколько знаков от начала [s] (не дальше [end]) помещается в [room]; хотя бы один. */
+    private fun cutWord(s: String, end: Int, room: Float, width: (String) -> Float): Int {
+        var n = Character.charCount(s.codePointAt(0))
+        while (n < end) {
+            val more = n + Character.charCount(s.codePointAt(n))
+            if (width(s.substring(0, more)) > room) break
+            n = more
+        }
+        return n
     }
 }
 
