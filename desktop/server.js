@@ -21,6 +21,7 @@ const system = require('./lib/system');
 
 const { PhoneLink, PORT: PHONE_PORT } = phone;
 const VERSION = '1.4.0';
+const RELEASES_URL = 'https://github.com/estread11-dot/VideoStreamDevice/releases';
 
 function argValue(name, def) {
   const i = process.argv.indexOf(name);
@@ -1187,8 +1188,9 @@ let linkWish = 0;
 let pickingDir = false;
 
 async function handleCommand(client, msg) {
-  // Кадры и увеличение приходят десятками в секунду — журнал ими не засоряем.
-  if (msg.cmd !== 'ack' && msg.cmd !== 'zoom') log('command', JSON.stringify(msg));
+  // Эти команды приходят по многу раз в секунду — журнал ими не засоряем.
+  if (!['ack', 'zoom', 'overlaySet'].includes(msg.cmd)) log('command', JSON.stringify(msg));
+  if (['torch', 'phoneRecord', 'overlaySet'].includes(msg.cmd) && !lastStatus) return warn('Телефон не подключён.');
   if (String(msg.cmd).startsWith('ticker')) await ffmpegKnown;
   switch (msg.cmd) {
     case 'ack':
@@ -1254,6 +1256,9 @@ async function handleCommand(client, msg) {
       if (!ff.ok) warn(ff.error);
       break;
     }
+    case 'openReleases': // в обычном браузере; других адресов окно открыть не может
+      openInExplorer([RELEASES_URL]);
+      break;
     case 'openRecordDir':
       await fs.promises.mkdir(recordDir(), { recursive: true }).catch(() => { /* покажем ошибку проводника */ });
       openInExplorer([recordDir()]);
@@ -1534,7 +1539,7 @@ function serveHttp(req, res) {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     // saving — и когда в фоне ещё дописывается прошлая запись: завершать программу рано.
     const recording = pc.state === 'idle' && unfinished.size ? 'saving' : pc.state;
-    res.end(JSON.stringify({ app: 'vsd-monitor', version: VERSION, windows: clients.size, recording }));
+    res.end(JSON.stringify({ app: 'vsd-monitor', version: VERSION, windows: clients.size, recording, ticker: !!tk.job }));
     return;
   }
   let rel;

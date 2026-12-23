@@ -123,8 +123,8 @@ describe('файл записи', { skip, concurrency: true }, () => {
     const f = await look(res.file);
     assert.ok(Math.abs(f.video - 20) < 0.1 && Math.abs(f.audio - 20) < 0.1, `видео ${f.video} с, звук ${f.audio} с`);
     assert.equal(r.events.warning.length, 1, 'предупреждаем не на каждый пропуск');
-    assert.match(r.events.warning[0], /Wi‑Fi не успевает передавать видео: пропущено 13 с\./);
-    assert.match(res.warning, /^Wi‑Fi не успевал передавать видео: пропущено 15 с\.$/);
+    assert.match(r.events.warning[0], /^В видео с телефона пропуск: 13 с\./);
+    assert.match(res.warning, /^Часть видео с телефона не пришла: пропущено 15 с\./);
     assert.equal(r.rec.stats().lostSeconds, 15);
   });
 

@@ -33,6 +33,7 @@ const MAX_PAYLOAD = 8 * 1024 * 1024;
 /** Телефон подаёт голос хотя бы раз в секунду; дольше этого молчит — связь потеряна. */
 const SILENCE_MS = 4000;
 const CONNECT_TIMEOUT_MS = 3000;
+const REFUSALS = 2; // один отказ бывает, и когда приложение на телефоне на секунду перезапускает сервер
 /** Столько ждём при отключении, чтобы последняя команда успела уйти на телефон. */
 const FLUSH_MS = 500;
 
@@ -84,6 +85,8 @@ class PhoneLink extends EventEmitter {
     this.socket = null;
     this.send = null;
     this.attempt = 0;
+    this.refusals = 0;        // отказов в подключении подряд: телефон в сети, но никто не ждёт зрителей
+    this.wasConnected = false;
     this.retryTimer = null;
     this.state = 'idle';
     this.detail = '';
@@ -95,6 +98,8 @@ class PhoneLink extends EventEmitter {
     this.port = port;
     this.running = true;
     this.attempt = 0;
+    this.refusals = 0;
+    this.wasConnected = false;
     this._open();
   }
 
@@ -136,6 +141,18 @@ class PhoneLink extends EventEmitter {
     this.emit('state', { state, detail, host: this.host });
   }
 
+  /** Почему сейчас нет связи и что делать. */
+  _trouble() {
+    const again = `(попытка ${this.attempt})…`;
+    if (this.refusals >= REFUSALS) {
+      return this.wasConnected
+        ? `Телефон в сети, но экран камеры на нём закрыт. Откройте на нём «Телефон — камера» ${again}`
+        : `Устройство ${this.host} в сети, но камера на нём не открыта. Откройте на телефоне «Телефон — камера» ${again}`;
+    }
+    if (this.wasConnected || this.attempt < 3) return `Нет связи с телефоном. Переподключение ${again}`;
+    return `Телефон ${this.host} не отвечает. Откройте на нём «Телефон — камера» и проверьте, что он в той же сети Wi‑Fi, что и компьютер ${again}`;
+  }
+
   _open() {
     if (!this.running) return;
     const host = this.host;
@@ -171,7 +188,8 @@ class PhoneLink extends EventEmitter {
         if (silent()) setImmediate(() => { if (silent()) s.destroy(new Error('телефон не отвечает')); });
       }, Math.min(1000, this.silenceMs / 4));
     });
-    s.on('error', () => { /* обрабатывается в 'close' */ });
+    let refused = false;
+    s.on('error', (e) => { refused = e.code === 'ECONNREFUSED'; }); // остальное — в 'close'
 
     s.on('data', (chunk) => {
       heardAt = performance.now();
@@ -198,6 +216,7 @@ class PhoneLink extends EventEmitter {
         if (!announced) {
           announced = true;
           this.attempt = 0; // счётчик попыток сбрасываем, только когда телефон действительно ответил
+          this.wasConnected = true;
           this.send = send;
           this._setState('connected', `Подключено к ${host}`);
         }
@@ -259,7 +278,8 @@ class PhoneLink extends EventEmitter {
       this.send = null;
       if (!this.running) return;
       this.attempt++;
-      this._setState('reconnecting', `Нет связи с телефоном. Переподключение (попытка ${this.attempt})…`);
+      this.refusals = refused ? this.refusals + 1 : 0;
+      this._setState('reconnecting', this._trouble());
       this.retryTimer = setTimeout(() => this._open(), this.attempt <= 3 ? 500 : 2000);
     });
   }

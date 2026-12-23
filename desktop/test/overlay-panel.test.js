@@ -7,52 +7,9 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { El, Canvas } = require('./fake-page');
 
 const CODE = fs.readFileSync(path.join(__dirname, '..', 'public', 'overlay.js'), 'utf8');
-
-/** Элемент страницы: дети, свойства, события. Ползунок, как в браузере, не выходит за свои пределы и шаг. */
-class El {
-  constructor(tag, page) {
-    Object.assign(this, { tag, page, kids: [], on: {}, dataset: {}, style: {}, hidden: false, disabled: false, raw: '' });
-    this.classList = { add() {}, remove() {}, toggle() {} };
-  }
-  append(...kids) { this.kids.push(...kids); }
-  replaceChildren(...kids) { this.kids = kids; }
-  setAttribute(k, v) { this[k] = k === 'hidden' ? true : v; }
-  removeAttribute(k) { delete this[k]; }
-  addEventListener(type, fn) { (this.on[type] ??= []).push(fn); }
-  contains(e) { return e === this || this.kids.some((k) => k instanceof El && k.contains(e)); }
-  get textContent() { return this.kids.map((k) => (k instanceof El ? k.textContent : k)).join(''); }
-  set textContent(t) { this.kids = [t]; }
-  get value() { return this.raw; }
-  set value(v) {
-    if (this.type !== 'range') { this.raw = String(v); return; }
-    const [lo, hi, step] = [this.min, this.max, this.step].map(Number);
-    this.raw = String(Number(Math.min(hi, lo + Math.round((Math.max(lo, Number(v)) - lo) / step) * step).toFixed(6)));
-  }
-  /** Событие: сначала его видит документ, потом сам элемент. */
-  fire(type) {
-    for (const fn of [...(this.page.on[type] || []), ...(this.on[type] || [])]) fn({ type, target: this, currentTarget: this });
-    if (this['on' + type]) this['on' + type]();
-  }
-  /** Первый вложенный элемент, для которого ok. */
-  find(ok) {
-    for (const k of this.kids) {
-      const found = k instanceof El && (ok(k) ? k : k.find(ok));
-      if (found) return found;
-    }
-    return null;
-  }
-}
-
-/** Холст, на котором каждая буква шириной 0,6 размера шрифта. */
-class Canvas {
-  getContext() {
-    this.g ??= { font: '', fillText() {}, strokeText() {}, measureText: (s) => ({ width: s.length * 0.6 * parseFloat(/([\d.]+)px/.exec(this.g.font)[1]) }) };
-    return this.g;
-  }
-  toDataURL() { return 'data:image/png;base64,AAAA'; }
-}
 
 const STYLE = { font: 'asset:Montserrat', weight: 600, size: 5, spacing: 0, italic: false, caps: false, color: '#FFFFFFFF',
   outline: false, outlineWidth: 8, outlineColor: '#FF000000', shadow: false, plate: false, plateColor: '#80000000' };
@@ -85,7 +42,7 @@ function openPanel(t) {
         state: JSON.parse(JSON.stringify({ settings: p.settings, fonts: p.fonts, logo: { has: false }, customFont: null, visible: true, locked })) });
     },
     section: (title) => ids.ovBody.find((e) => e.tag === 'section' && e.find((k) => k.tag === 'h3').textContent === title),
-    /** Поле с подписью label (у ползунков в подписи ещё и значение: «Размер букв: 5.0 % кадра»). */
+    /** Поле с подписью label (у ползунков в подписи ещё и значение: «Размер букв: 5 % кадра»). */
     label: (title, label) => p.section(title).find((e) => e.tag === 'label' && e.textContent.split(':')[0] === label),
     field: (title, label, tag = 'input') => p.label(title, label).find((e) => e.tag === tag),
     button: (text) => ids.ovBody.find((e) => e.tag === 'button' && e.textContent.startsWith(text)),

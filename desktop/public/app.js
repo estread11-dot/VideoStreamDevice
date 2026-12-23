@@ -5,7 +5,7 @@
 const F = {
   RECORDING: 1, AUDIO: 2, FALLBACK: 4, TORCH: 8, HAS_FLASH: 16, RECORDING_STARTING: 32,
   ORIENTATION_MISMATCH: 64, REMOTE: 128, PC_RECORDING: 256, PC_STARTING: 512, CAMERA_READY: 1024,
-  H264: 2048, PC_VIDEO: 4096, HEVC: 8192, OVERLAY: 16384,
+  H264: 2048, PC_VIDEO: 4096, HEVC: 8192, OVERLAY: 16384, SAVING: 32768,
 };
 /** Примерный размер файла (видео + звук), МБ за минуту записи. */
 const MB_PER_MIN = { h264: { 720: 39, 1080: 76 }, hevc: { 720: 24, 1080: 46 } };
@@ -16,26 +16,35 @@ const ctx = canvas.getContext('2d');
 const ui = {
   connect: $('connect'), connectState: $('connectState'), phones: $('phones'), searching: $('searching'),
   manual: $('manual'), host: $('host'), about: $('about'),
-  bar: $('bar'), status: $('status'), mirror: $('mirror'), btnFull: $('btnFull'), btnDisconnect: $('btnDisconnect'),
+  bar: $('bar'), statusText: $('statusText'), phoneInfo: $('phoneInfo'), mirror: $('mirror'), btnFull: $('btnFull'), btnDisconnect: $('btnDisconnect'),
+  zoomGroup: $('zoomGroup'), zoomOut: $('zoomOut'), zoomValue: $('zoomValue'), zoomIn: $('zoomIn'),
   btnTorch: $('btnTorch'), recGroup: $('recGroup'), btnRec: $('btnRec'),
   destButtons: [...document.querySelectorAll('[data-dest]')],
   pcPanel: $('pcPanel'), destInfo: $('destInfo'), pcOnly: $('pcOnly'),
-  pcDir: $('pcDir'), pcFfmpeg: $('pcFfmpeg'), btnOpenDir: $('btnOpenDir'),
-  btnChangeDir: $('btnChangeDir'), btnFfmpeg: $('btnFfmpeg'), oldPhone: $('oldPhone'),
+  pcDir: $('pcDir'), pcDisk: $('pcDisk'), pcFfmpeg: $('pcFfmpeg'), btnOpenDir: $('btnOpenDir'),
+  btnChangeDir: $('btnChangeDir'), btnTypeDir: $('btnTypeDir'), btnFfmpeg: $('btnFfmpeg'), oldPhone: $('oldPhone'),
   pcOptions: $('pcOptions'), codecGroup: $('codecGroup'), pcSize: $('pcSize'), pcHint: $('pcHint'),
   qualityButtons: [...document.querySelectorAll('[data-quality]')],
   codecButtons: [...document.querySelectorAll('[data-codec]')],
   recFrame: $('recFrame'), recBadge: $('recBadge'), orientWarn: $('orientWarn'), notice: $('notice'),
+  messages: $('messages'), messagesHome: $('messagesHome'), reports: $('reports'), btnReleases: $('btnReleases'),
   toast: $('toast'), toastText: $('toastText'), toastShow: $('toastShow'), toastClose: $('toastClose'),
 };
 
 const st = {
   ws: null,
   serverOk: false,
+  openedAt: performance.now(),
   autoConnectTried: false,
+  wasLinked: false,       // программа пропала, когда телефон был подключён: вернётся — подключимся снова
+  interrupted: false,     // программа пропала посреди записи на компьютер
   link: 'idle', detail: '', host: '',
   status: null,
+  phone: null,            // заряд, место, увеличение (телефон с приложением 0.8+)
+  phoneRecording: false,  // перед обрывом связи телефон записывал в свою память
+  otherPcAt: 0,           // с какого времени телефон передаёт запись другому компьютеру
   pc: { state: 'idle' },
+  reportsKey: '', lastReport: 0, // какие сообщения о записях уже на экране и когда пришло последнее
   bitmap: null, rotation: 0,
   hasFrame: false, lastFrameAt: 0, connectedAt: 0,
   frames: 0, fps: 0, fpsAt: performance.now(),
@@ -99,8 +108,15 @@ function openSocket() {
     if (typeof overlayPanel !== 'undefined') overlayPanel.onReconnect();
   };
   ws.onclose = () => {
+    if (st.serverOk) {
+      st.wasLinked = st.link !== 'idle';
+      st.interrupted = st.pc.state !== 'idle';
+    }
     st.serverOk = false;
     st.ws = null;
+    // Что с телефоном и записью, знала только программа: прежнее состояние — уже неправда.
+    st.link = 'idle'; st.status = null; st.phone = null; st.phoneRecording = false;
+    st.pc = { ...st.pc, state: 'idle', preparing: false, linkLost: false };
     render();
     setTimeout(openSocket, 2000);
   };
@@ -120,14 +136,19 @@ function onJson(m) {
       renderPhones(m.phones || []);
       if (!ui.host.value) ui.host.value = m.lastHost || '';
       ui.about.textContent = `Компьютер: ${m.computer} · версия ${m.version}`;
-      // Запуск с рабочего стола: сразу подключаемся к последнему телефону.
-      if (!st.autoConnectTried && m.state === 'idle' && m.lastHost) connect(m.lastHost);
+      if (m.state === 'idle') clearPicture();
+      // Запуск с рабочего стола (или программа запустилась снова после сбоя): сразу подключаемся к последнему телефону.
+      if ((!st.autoConnectTried || st.wasLinked) && m.state === 'idle' && m.lastHost) connect(m.lastHost);
       st.autoConnectTried = true;
+      st.wasLinked = false;
       break;
     case 'state':
       if (m.state === 'connected' && st.link !== 'connected') st.connectedAt = performance.now();
+      if (m.state === 'reconnecting' && st.status) {
+        st.phoneRecording = (st.status.flags & (F.RECORDING | F.SAVING)) === F.RECORDING;
+      } else if (m.state !== 'reconnecting') st.phoneRecording = false;
       st.link = m.state; st.detail = m.detail; st.host = m.host || st.host;
-      if (m.state !== 'connected') st.status = null;
+      if (m.state !== 'connected') { st.status = null; st.phone = null; st.otherPcAt = 0; }
       if (m.state === 'idle') clearPicture();
       break;
     case 'status':
@@ -139,8 +160,14 @@ function onJson(m) {
     case 'phones':
       renderPhones(m.list);
       break;
+    case 'phoneInfo':
+      st.phone = m;
+      break;
     case 'warning':
       st.warning = m.text; st.warningUntil = performance.now() + 6000;
+      break;
+    case 'notice': // пояснение с телефона: его читают дольше
+      st.warning = m.text; st.warningUntil = performance.now() + 12000;
       break;
     case 'overlay':
       overlayPanel.onState(m);
@@ -156,6 +183,8 @@ function onJson(m) {
 function onPhoneStatus(m) {
   const prev = st.status;
   st.status = m;
+  if (!(m.flags & (F.PC_RECORDING | F.PC_STARTING)) || st.pc.state !== 'idle') st.otherPcAt = 0;
+  else if (!st.otherPcAt) st.otherPcAt = performance.now();
   if (!prev) return;
   const was = prev.flags, now = m.flags;
   const startedStarting = (now & F.RECORDING_STARTING) && !(was & (F.RECORDING_STARTING | F.RECORDING));
@@ -173,6 +202,12 @@ function onPcState(m) {
   const first = !st.pcSeen; // первое сообщение после открытия окна — старые события не показываем
   st.pcSeen = true;
   st.pc = m;
+  st.interrupted = false;
+  // О записи, которую остановил не человек, есть отдельное сообщение — то же самое второй раз не показываем.
+  const reported = Math.max(0, ...(m.reports || []).map((r) => r.at));
+  const told = reported > st.lastReport;
+  st.lastReport = Math.max(st.lastReport, reported);
+  renderReports();
   if (first) {
     st.lastSavedAt = m.lastSaved ? m.lastSaved.at : 0;
     st.lastPcMessage = m.message;
@@ -182,14 +217,14 @@ function onPcState(m) {
   if ((prev === 'recording' || prev === 'starting') && (m.state === 'saving' || m.state === 'idle')) chimes.play('stop');
   if (m.lastSaved && m.lastSaved.at !== st.lastSavedAt) {
     st.lastSavedAt = m.lastSaved.at;
-    if (m.state === 'idle') {
+    if (m.state === 'idle' && !told) {
       const name = m.lastSaved.file.split(/[\\/]/).pop();
       showToast(`Сохранено на компьютере: ${name} (${fmt(m.lastSaved.durationSec * 1000)})` + (m.message ? `. ${m.message}` : ''), true, !!m.message);
       st.lastPcMessage = m.message;
       return;
     }
   }
-  if (m.message && m.message !== st.lastPcMessage && m.state === 'idle') showToast(m.message, false, true);
+  if (m.message && m.message !== st.lastPcMessage && m.state === 'idle' && !told) showToast(m.message, false, true);
   st.lastPcMessage = m.message;
 }
 
@@ -255,6 +290,47 @@ function fmt(ms) {
   return h ? `${h}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
 }
 
+/** «95 мин», «21 ч» */
+const inHours = (min) => (min < 120 ? `${min} мин` : `${Math.floor(min / 60)} ч`);
+/** «2,5×» */
+const zoomText = (zoom100) => `${(Math.round(zoom100 / 10) / 10).toLocaleString('ru-RU')}×`;
+
+/** Когда это было: «в 14:05», а если не сегодня — «22 декабря в 23:15». */
+function whenText(ms) {
+  const d = new Date(ms);
+  const time = `в ${d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })} ${time}`;
+}
+
+/** Сообщения о записях, которые остановил не человек: остаются на экране, пока их не закроют. */
+function renderReports() {
+  const list = [...(st.pc.reports || [])].reverse();
+  const key = list.map((r) => r.id).join();
+  if (key === st.reportsKey) return;
+  st.reportsKey = key;
+  ui.reports.replaceChildren(...list.map((r) => {
+    const box = document.createElement('div');
+    box.className = 'message report error';
+    const text = document.createElement('span');
+    text.textContent = r.text;
+    const time = document.createElement('small');
+    time.textContent = whenText(r.at);
+    box.append(text, time);
+    const button = (title, onclick) => {
+      const b = document.createElement('button');
+      b.className = 'link';
+      b.type = 'button';
+      b.textContent = title;
+      b.onclick = onclick;
+      box.append(b);
+      return b;
+    };
+    if (r.file) button('Показать в папке', () => send({ cmd: 'showSaved', id: r.id }));
+    button('✕', () => send({ cmd: 'closeReport', id: r.id })).setAttribute('aria-label', 'Закрыть сообщение');
+    return box;
+  }));
+}
+
 function renderPhones(list) {
   ui.phones.replaceChildren();
   ui.searching.hidden = list.length > 0;
@@ -282,12 +358,44 @@ function showToast(text, withShow, isError) {
 /** Что сейчас происходит с записью. */
 function recState() {
   const pcState = st.pc.state;
-  if (pcState === 'starting') return 'pc-starting';
+  if (pcState === 'starting' || st.pc.preparing) return 'pc-starting';
   if (pcState === 'recording') return 'pc-recording';
   if (pcState === 'saving') return 'pc-saving';
   if (hasFlag(F.RECORDING_STARTING)) return 'phone-starting';
+  if (hasFlag(F.SAVING)) return 'phone-saving';
   if (hasFlag(F.RECORDING)) return 'phone-recording';
+  // Наша собственная запись только что закончилась — телефон узнаёт об этом не мгновенно.
+  if (st.otherPcAt && performance.now() - st.otherPcAt > 1500) return 'other-pc';
   return 'idle';
+}
+
+/** Отметка записи вверху экрана. */
+function badgeText(rs) {
+  const elapsed = fmt(st.pc.startedAt ? Date.now() - st.pc.startedAt : 0);
+  switch (rs) {
+    case 'phone-starting': case 'pc-starting': return '● ЗАПУСК ЗАПИСИ…';
+    case 'phone-recording': return `● ЗАПИСЬ НА ТЕЛЕФОН ${fmt(st.status.recordingMs)}`;
+    case 'phone-saving': return 'СОХРАНЕНИЕ НА ТЕЛЕФОНЕ…';
+    case 'pc-recording': return st.pc.linkLost ? `● НЕТ СВЯЗИ С ТЕЛЕФОНОМ ${elapsed}` : `● ЗАПИСЬ НА КОМПЬЮТЕР ${elapsed}`;
+    case 'pc-saving':
+      if (st.pc.phase === 'receiving') return 'ПРИНИМАЮ ОСТАТОК С ТЕЛЕФОНА…';
+      return 'СОХРАНЕНИЕ ФАЙЛА…' + (st.pc.progress > 0 ? ` ${Math.floor(st.pc.progress * 100)} %` : '');
+    case 'other-pc': return '● ЗАПИСЬ НА ДРУГОЙ КОМПЬЮТЕР';
+    default: return '';
+  }
+}
+
+/** Что сообщить поверх картинки, пока связи с телефоном нет. */
+function lostText() {
+  let text = st.detail;
+  if (st.pc.state === 'recording') {
+    text += st.pc.phoneBuffers
+      ? '\nТелефон продолжает снимать: когда связь вернётся, он дошлёт недостающее.'
+      : '\nПока связи нет, в видео остаётся последний кадр.';
+  } else if (st.phoneRecording) {
+    text += '\nЗапись на телефоне от связи не зависит: пока на нём открыт экран камеры, она идёт.';
+  }
+  return text + (st.hasFrame ? '\nНа экране последний полученный кадр.' : '');
 }
 
 function render() {
@@ -296,9 +404,14 @@ function render() {
 
   const active = st.link !== 'idle';
   ui.connect.hidden = active && st.serverOk;
+  document.body.classList.toggle('no-phone', !ui.connect.hidden);
+  const home = ui.connect.hidden ? document.body : ui.messagesHome;
+  if (ui.messages.parentNode !== home) home.append(ui.messages);
   if (!st.serverOk) {
-    ui.connect.hidden = false;
-    ui.connectState.textContent = 'Нет связи с сервером монитора. Повтор… Если не помогает — закройте окно и запустите ярлык заново.';
+    const again = 'Обычно она сама запускается снова за несколько секунд. Если этого не произошло, закройте окно и откройте программу заново.';
+    if (st.interrupted) {
+      ui.connectState.textContent = `Программа перестала отвечать, и запись на компьютер прервалась. То, что успело записаться, не пропало: программа соберёт из этого видео, когда запустится. ${again}`;
+    } else ui.connectState.textContent = now - st.openedAt < 3000 ? '' : `Программа перестала отвечать. ${again}`;
   } else if (!active) {
     const warn = now < st.warningUntil ? st.warning : '';
     ui.connectState.textContent = warn || (st.detail && st.detail !== 'Отключено.' ? st.detail : '');
@@ -306,15 +419,13 @@ function render() {
 
   const status = st.link === 'connected' ? st.status : null;
   const rs = recState();
-  const pcElapsed = st.pc.startedAt ? Date.now() - st.pc.startedAt : 0;
-  let badge = '';
-  if (rs === 'phone-starting' || rs === 'pc-starting') badge = '● ЗАПУСК ЗАПИСИ…';
-  else if (rs === 'phone-recording') badge = `● ЗАПИСЬ НА ТЕЛЕФОН ${fmt(status.recordingMs)}`;
-  else if (rs === 'pc-recording') badge = `● ЗАПИСЬ НА КОМПЬЮТЕР ${fmt(pcElapsed)}`;
-  else if (rs === 'pc-saving') badge = 'СОХРАНЕНИЕ ФАЙЛА…';
+  const badge = badgeText(rs);
+  const lost = rs === 'pc-recording' && !!st.pc.linkLost;
   ui.recBadge.hidden = !badge;
   ui.recBadge.textContent = badge;
+  ui.recBadge.classList.toggle('lost', lost);
   ui.recFrame.hidden = !(rs === 'phone-recording' || rs === 'pc-recording');
+  ui.recFrame.classList.toggle('lost', lost);
   ui.orientWarn.hidden = !hasFlag(F.ORIENTATION_MISMATCH);
   document.title = (rs === 'phone-recording' || rs === 'pc-recording') ? `${badge} — Монитор камеры` : 'Монитор камеры';
 
@@ -323,7 +434,7 @@ function render() {
   let notice = '';
   if (active && st.serverOk) {
     if (st.link === 'connecting') notice = `Подключение к ${st.host}…`;
-    else if (st.link === 'reconnecting') notice = st.detail + (st.hasFrame ? '\nНа экране последний полученный кадр.' : '');
+    else if (st.link === 'reconnecting') notice = lostText();
     else if (!st.hasFrame || st.lastFrameAt < st.connectedAt) notice = 'Подключено. Ожидание изображения с камеры…';
     else if (stale) notice = `Изображение не обновляется ${Math.floor((now - st.lastFrameAt) / 1000)} с…`;
     if (now < st.warningUntil) notice = st.warning + (notice ? '\n' + notice : '');
@@ -337,6 +448,14 @@ function render() {
   ui.btnTorch.hidden = !(remote && hasFlag(F.HAS_FLASH));
   ui.btnTorch.classList.toggle('on', hasFlag(F.TORCH));
   ui.btnTorch.querySelector('span').textContent = hasFlag(F.TORCH) ? 'Подсветка вкл.' : 'Подсветка';
+  const zoomable = canZoom();
+  ui.zoomGroup.hidden = !(remote && zoomable);
+  if (zoomable) {
+    const z = zoomNow();
+    ui.zoomValue.textContent = zoomText(z);
+    ui.zoomOut.disabled = z <= st.phone.zoomMin;
+    ui.zoomIn.disabled = z >= st.phone.zoomMax;
+  }
   ui.recGroup.hidden = !remote && rs === 'idle';
   const busy = rs !== 'idle';
   for (const b of ui.destButtons) {
@@ -348,17 +467,21 @@ function render() {
   switch (rs) {
     case 'phone-starting': case 'pc-starting': ui.btnRec.textContent = 'Запуск… (отменить)'; ui.btnRec.disabled = false; break;
     case 'phone-recording': case 'pc-recording': ui.btnRec.textContent = '■ Остановить запись'; ui.btnRec.disabled = false; break;
-    case 'pc-saving': ui.btnRec.textContent = 'Сохранение…'; ui.btnRec.disabled = true; break;
+    case 'phone-saving': case 'pc-saving': ui.btnRec.textContent = 'Сохранение…'; ui.btnRec.disabled = true; break;
+    case 'other-pc': ui.btnRec.textContent = 'Пишет другой компьютер'; ui.btnRec.disabled = true; break;
     default: ui.btnRec.textContent = dest === 'pc' ? '● Записать на компьютер' : '● Записать на телефон'; ui.btnRec.disabled = !ready;
   }
   // Где окажется видео — видно всегда, а не только при записи на компьютер.
-  const toPc = st.pc.state !== 'idle' || (dest === 'pc' && !rs.startsWith('phone'));
+  const toPc = st.pc.state !== 'idle' || (dest === 'pc' && !rs.startsWith('phone') && rs !== 'other-pc');
   ui.pcPanel.hidden = !(remote || st.pc.state !== 'idle');
   ui.pcOnly.hidden = !toPc;
-  ui.destInfo.textContent = toPc
-    ? 'Видео сохранится на компьютере, в папке:'
-    : 'Видео сохранится в телефоне: Галерея → Альбомы → VideoStreamDevice (папка «Фильмы/VideoStreamDevice»).';
+  if (toPc) ui.destInfo.textContent = 'Видео сохранится на компьютере, в папке:';
+  else if (rs === 'other-pc') ui.destInfo.textContent = 'Телефон сейчас передаёт запись на другой компьютер. Новую можно начать, когда она закончится.';
+  else ui.destInfo.textContent = 'Видео сохранится в телефоне: Галерея → Альбомы → VideoStreamDevice (папка «Фильмы/VideoStreamDevice»).';
   ui.pcDir.textContent = st.pc.dir || '';
+  const disk = st.pc.disk;
+  ui.pcDisk.textContent = disk ? `места на ≈ ${inHours(disk.minutes)} записи` : '';
+  ui.pcDisk.classList.toggle('low', !!disk && disk.minutes < 10);
   const ff = st.pc.ffmpeg;
   if (ff && ff.ok === false) {
     ui.pcFfmpeg.textContent = `⚠ ${ff.error || 'FFmpeg не найден.'}`;
@@ -420,9 +543,81 @@ function render() {
     }
   } else if (st.link === 'connecting') parts.push(`○ Подключение: ${st.host}`);
   else if (st.link === 'reconnecting') parts.push(`○ Переподключение: ${st.host}`);
-  ui.status.textContent = parts.join('  •  ');
+  ui.statusText.textContent = parts.join('  •  ');
+  renderPhoneInfo();
+  keepScreenOn(st.serverOk && st.link !== 'idle' && st.hasFrame);
   if (typeof overlayPanel !== 'undefined') overlayPanel.renderButton();
 }
+
+/** Заряд и место в телефоне; если чего-то осталось мало, строка жёлтая — чтобы заметить до того, как запись прервётся. */
+function renderPhoneInfo() {
+  const p = st.phone;
+  const parts = [];
+  if (p && p.battery >= 0) parts.push(`заряд ${p.battery} %${p.charging ? ' (заряжается)' : ''}`);
+  if (p && p.recordMinutes >= 0) parts.push(`места на ≈ ${inHours(p.recordMinutes)}`);
+  if (p && p.hot) parts.push('телефон перегревается');
+  ui.phoneInfo.hidden = !parts.length;
+  if (!parts.length) return;
+  ui.phoneInfo.textContent = `Телефон: ${parts.join(', ')}`;
+  ui.phoneInfo.classList.toggle('low', !!p.hot || (p.battery >= 0 && p.battery <= 15 && !p.charging) || (p.recordMinutes >= 0 && p.recordMinutes < 10));
+}
+
+/** Пока видно картинку с камеры, экран компьютера не гаснет. */
+const screenLock = { lock: null, askedAt: -Infinity };
+function keepScreenOn(need) {
+  if (!navigator.wakeLock) return;
+  need = need && document.visibilityState === 'visible';
+  if (!need && screenLock.lock) {
+    screenLock.lock.release().catch(() => {});
+    screenLock.lock = null;
+  } else if (need && !screenLock.lock && performance.now() - screenLock.askedAt > 5000) {
+    screenLock.askedAt = performance.now();
+    navigator.wakeLock.request('screen').then((lock) => {
+      screenLock.lock = lock;
+      lock.addEventListener('release', () => { if (screenLock.lock === lock) screenLock.lock = null; });
+    }).catch(() => { /* браузер не разрешил (например, компьютер работает от разряженной батареи) */ });
+  }
+}
+
+// ---------------- Увеличение камеры ----------------
+
+const ZOOM_STEP = 1.25;
+const ZOOM_EVERY_MS = 100;   // не чаще, пока крутят колесо или держат клавишу
+const zoom = { wanted: 0, wantedAt: -Infinity, sentAt: -Infinity, timer: null };
+
+const canZoom = () => !!st.phone && st.phone.zoom > 0 && st.phone.zoomMax > st.phone.zoomMin;
+/** Нынешнее увеличение: то, что сообщил телефон, а пока он отвечает на команду — то, что у него попросили. */
+const zoomNow = () => (performance.now() - zoom.wantedAt < 1000 ? zoom.wanted : st.phone.zoom);
+
+function setZoom(value) {
+  if (!canZoom() || !hasFlag(F.REMOTE)) return;
+  zoom.wanted = Math.min(st.phone.zoomMax, Math.max(st.phone.zoomMin, Math.round(value)));
+  zoom.wantedAt = performance.now();
+  zoom.timer ??= setTimeout(() => {
+    zoom.timer = null;
+    zoom.sentAt = performance.now();
+    send({ cmd: 'zoom', value: zoom.wanted });
+  }, Math.max(0, zoom.sentAt + ZOOM_EVERY_MS - performance.now()));
+  render();
+}
+
+/** Приблизить или отдалить в factor раз; обычный вид (1×) при этом не проскакиваем. */
+function zoomBy(factor) {
+  if (!canZoom()) return;
+  const from = zoomNow();
+  const to = from * factor;
+  setZoom((from < 100 && to > 100) || (from > 100 && to < 100) ? 100 : to);
+}
+
+ui.zoomIn.onclick = () => zoomBy(ZOOM_STEP);
+ui.zoomOut.onclick = () => zoomBy(1 / ZOOM_STEP);
+ui.zoomValue.onclick = () => setZoom(100);
+// Ctrl и колесо мыши (так же приходит и щипок на тачпаде) — увеличение камеры, а не страницы.
+canvas.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  zoomBy(2 ** (-Math.max(-100, Math.min(100, e.deltaY)) / 300));
+}, { passive: false });
 
 // ---------------- Управление ----------------
 
@@ -463,7 +658,8 @@ for (const b of ui.codecButtons) {
   b.onclick = () => { codec = b.dataset.codec === 'hevc' ? 'hevc' : 'h264'; storageSet('codec', codec); render(); };
 }
 ui.btnOpenDir.onclick = () => send({ cmd: 'openRecordDir' });
-ui.btnChangeDir.onclick = () => {
+ui.btnChangeDir.onclick = () => send({ cmd: 'pickRecordDir' }); // откроется обычное окно Windows «Выберите папку»
+ui.btnTypeDir.onclick = () => {
   const dir = prompt('Папка, куда сохранять видео (полный путь):', st.pc.dir || '');
   if (dir !== null && dir.trim()) send({ cmd: 'setRecordDir', dir: dir.trim() });
 };
@@ -473,6 +669,7 @@ ui.btnFfmpeg.onclick = () => {
 };
 ui.toastShow.onclick = () => send({ cmd: 'showSaved' });
 ui.toastClose.onclick = () => { ui.toast.hidden = true; };
+ui.btnReleases.onclick = () => send({ cmd: 'openReleases' });
 
 // Не даём случайно закрыть окно посреди записи на компьютер.
 window.addEventListener('beforeunload', (e) => {
@@ -490,13 +687,17 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 // Клавиши (в русской и английской раскладке): M — зеркало, F — во весь экран,
-// L — подсветка, R — начать/остановить запись.
+// L — подсветка, R — начать/остановить запись, + − 0 — увеличение камеры.
 document.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement && e.target.type === 'text') return;
   // В панели надписей клавиши нужны для ввода текста и ползунков.
   if (e.target instanceof Element && e.target.closest('#ovPanel, textarea')) return;
-  if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
   const k = e.code;
+  if (k === 'Equal' || k === 'NumpadAdd') { zoomBy(ZOOM_STEP); return; }
+  if (k === 'Minus' || k === 'NumpadSubtract') { zoomBy(1 / ZOOM_STEP); return; }
+  if (e.repeat) return;
+  if (k === 'Digit0' || k === 'Numpad0') { setZoom(100); return; }
   if (k === 'KeyM') { ui.mirror.checked = !ui.mirror.checked; ui.mirror.onchange(); }
   else if (k === 'KeyF') toggleFullscreen();
   else if (k === 'KeyL') toggleTorch();

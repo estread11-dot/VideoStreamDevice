@@ -513,7 +513,7 @@ class PcRecorder extends EventEmitter {
     const now = performance.now();
     if (now - this.lostWarnedAt < LOST_WARN_EVERY_MS) return;
     this.lostWarnedAt = now;
-    this.emit('warning', `Wi‑Fi не успевает передавать видео: пропущено ${inWords(this.lostMs)}. Поднесите телефон ближе к роутеру или выберите 720p.`);
+    this.emit('warning', `В видео с телефона пропуск: ${inWords(this.lostMs)}. Обычно это слабый Wi‑Fi — поднесите телефон ближе к роутеру или выберите 720p.`);
   }
 
   _noteCapture(ms) {
@@ -802,7 +802,7 @@ class PcRecorder extends EventEmitter {
   /** Чего не хватает в записи — для итогового сообщения. */
   _losses() {
     const list = [];
-    if (this.lostMs) list.push(`Wi‑Fi не успевал передавать видео: пропущено ${inWords(this.lostMs)}.`);
+    if (this.lostMs) list.push(`Часть видео с телефона не пришла: пропущено ${inWords(this.lostMs)}. Обычно это слабый Wi‑Fi.`);
     if (this.gapMs) list.push(`Из-за обрыва связи пропущено ${inWords(this.gapMs)}.`);
     if (this.muteMs) {
       list.push(this.heardUntil ? `Звук с телефона пропадал: без звука ${inWords(this.muteMs)}.`

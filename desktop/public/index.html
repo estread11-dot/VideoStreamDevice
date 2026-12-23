@@ -16,19 +16,29 @@
   <div id="orientWarn" hidden>Телефон повёрнут иначе, чем в начале записи: в видео кадр будет повёрнут.
     Чтобы снимать в новой ориентации, остановите запись и начните заново.</div>
   <div id="notice" hidden></div>
-  <div id="toast" hidden>
-    <span id="toastText"></span>
-    <button id="toastShow" class="link" hidden>Показать в папке</button>
-    <button id="toastClose" class="link" aria-label="Закрыть">✕</button>
+  <!-- Сообщения: сверху — о том, что случилось только что (уходит само), ниже — о записях, которые остановил
+       не человек (остаются, пока их не закроют). На экране подключения они переезжают в его карточку. -->
+  <div id="messages">
+    <div id="toast" class="message" hidden>
+      <span id="toastText"></span>
+      <button id="toastShow" class="link" hidden>Показать в папке</button>
+      <button id="toastClose" class="link" aria-label="Закрыть">✕</button>
+    </div>
+    <div id="reports"></div>
   </div>
 
   <div id="bar" hidden>
-    <div id="status">—</div>
+    <div id="status"><span id="statusText">—</span><span id="phoneInfo" hidden></span></div>
     <div class="controls">
       <button id="btnTorch" class="torch" hidden title="Включить или выключить подсветку (клавиша L)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v3H6zm0 5v1l2 3v11h8V11l2-3V7zm6 8.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>
         <span>Подсветка</span>
       </button>
+      <span id="zoomGroup" class="segmented" role="group" aria-label="Увеличение камеры" hidden>
+        <button type="button" id="zoomOut" title="Отдалить (клавиша −)" aria-label="Отдалить">−</button>
+        <button type="button" id="zoomValue" title="Вернуть обычный вид, 1× (клавиша 0)">1×</button>
+        <button type="button" id="zoomIn" title="Приблизить (клавиша + или Ctrl и колесо мыши)" aria-label="Приблизить">+</button>
+      </span>
       <div id="recGroup" hidden>
         <span class="recLabel">Куда записывать:</span>
         <div class="segmented" role="radiogroup" aria-label="Куда записывать">
@@ -55,7 +65,9 @@
       <span id="pcOnly">
         <b id="pcDir"></b>
         <button id="btnOpenDir" class="link">Открыть папку</button>
-        <button id="btnChangeDir" class="link">Изменить…</button>
+        <button id="btnChangeDir" class="link">Выбрать другую…</button>
+        <button id="btnTypeDir" class="link">Ввести путь…</button>
+        <span id="pcDisk" class="muted"></span>
         <span id="pcFfmpeg" class="muted"></span>
         <button id="btnFfmpeg" class="link" hidden>Указать ffmpeg.exe…</button>
       </span>
@@ -91,6 +103,7 @@
   <main id="connect">
     <div class="card">
       <h1>Монитор камеры</h1>
+      <div id="messagesHome"></div>
       <p class="muted">Показывает изображение с телефона, на котором открыт режим «Телефон — камера».
         Компьютер и телефон должны быть в одной сети Wi-Fi.</p>
       <p id="connectState" class="warn"></p>
@@ -109,7 +122,7 @@
         <p class="muted">Бегущую строку можно добавить в уже записанный файл и без телефона — с последними настройками надписей.</p>
         <button id="btnTickerOffline" class="secondary" type="button">Бегущая строка в готовое видео…</button>
       </div>
-      <p class="muted small" id="about"></p>
+      <p class="muted small"><span id="about"></span> <button id="btnReleases" class="link" type="button">Новые версии</button></p>
     </div>
   </main>
 

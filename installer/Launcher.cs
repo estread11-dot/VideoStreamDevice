@@ -102,6 +102,9 @@ static class Launcher
         catch (IOException) { return null; }
     }
 
+    /** В готовое видео сейчас добавляется бегущая строка (узнаём вместе с состоянием записи). */
+    static bool tickerBusy;
+
     /** Состояние записи на компьютер (idle, starting, recording, saving); null — сервер не ответил, "" — на порту другая программа. */
     static string RecordingState()
     {
@@ -109,6 +112,7 @@ static class Launcher
         string text = Ask("GET", "api/ping", 1000);
         if (text == null) return null;
         if (!text.Contains("\"vsd-monitor\"")) return "";
+        tickerBusy = Regex.IsMatch(text, "\"ticker\"\\s*:\\s*true");
         Match m = Regex.Match(text, "\"recording\"\\s*:\\s*\"(\\w+)\"");
         return m.Success ? m.Groups[1].Value : "idle";
     }
@@ -259,6 +263,8 @@ static class Launcher
         if (code != Done || string.IsNullOrEmpty(state)) return code;
         if (!quiet && (state == "recording" || state == "starting") && !Confirm(
             "Сейчас идёт запись на компьютер. Остановить её?\n\nУже записанное видео сохранится, и «Монитор камеры» закроется.")) return Cancelled;
+        if (!quiet && tickerBusy && !Confirm(
+            "Сейчас в готовое видео добавляется бегущая строка. Прервать?\n\nИсходное видео не изменится, строку можно будет добавить заново.")) return Cancelled;
         return Wait(WaitStopped);
     }
 

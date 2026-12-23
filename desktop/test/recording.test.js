@@ -138,7 +138,7 @@ describe('запись на компьютер', { skip, concurrency: true }, ()
     phone.blind = false;
     await w.until(() => w.pc().stats.frames > frames, 3000, 'frames again');
     const { lastSaved, message } = await w.stop();
-    assert.match(message, /^Wi‑Fi не успевал передавать видео: пропущено \d+ с\.$/);
+    assert.match(message, /^Часть видео с телефона не пришла: пропущено \d+ с\./);
     const f = await look(lastSaved.file);
     assert.equal(f.frames, phone.captured.length);
     assert.ok(Math.abs(f.video - f.audio) < 0.2, `видео ${f.video} с, звук ${f.audio} с`);

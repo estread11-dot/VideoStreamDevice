@@ -21,20 +21,36 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 body.idle-cursor { cursor: none; }
 
 #recFrame { position: fixed; inset: 0; border: 6px solid var(--rec); pointer-events: none; }
-#recBadge { position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
-  background: var(--rec); color: #fff; font-weight: 700; font-size: 20px; white-space: nowrap;
+#recBadge { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 92vw;
+  background: var(--rec); color: #fff; font-weight: 700; font-size: 20px; text-align: center;
   padding: 4px 14px; border-radius: 6px; pointer-events: none; font-variant-numeric: tabular-nums; }
+/* Связи нет, но запись продолжается. */
+#recFrame.lost { border-color: var(--warn); }
+#recBadge.lost { background: var(--warn); color: #000; }
 #orientWarn { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); width: max-content;
   max-width: min(90vw, 640px); text-align: center; background: var(--panel); color: var(--warn);
   padding: 10px 14px; border-radius: 10px; pointer-events: none; }
-#toast { position: fixed; top: 16px; right: 16px; max-width: min(92vw, 520px); background: #1d2126;
-  border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; gap: 10px;
-  align-items: center; flex-wrap: wrap; box-shadow: 0 6px 24px rgba(0,0,0,.5); user-select: text; }
-#toast.error { border-color: var(--warn); color: var(--warn); }
+#messages { position: fixed; top: 16px; right: 16px; width: min(92vw, 380px); max-height: calc(100vh - 32px); overflow-y: auto;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
+#reports { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.message { background: #1d2126; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex;
+  gap: 2px 10px; align-items: center; flex-wrap: wrap; justify-content: flex-end; box-shadow: 0 6px 24px rgba(0,0,0,.5);
+  user-select: text; pointer-events: auto; }
+.message > span { flex: 1 1 200px; overflow-wrap: anywhere; }
+.message.error { border-color: var(--warn); color: var(--warn); }
+.message.report > span { flex-basis: 100%; }
+.message small { margin-right: auto; color: var(--muted); }
+/* Уже середины окна сообщения легли бы на отметку записи — опускаем их под неё. */
+@media (max-width: 1300px) { body:not(.no-phone) #messages { top: 60px; max-height: calc(100vh - 76px); } }
+.card #messages { position: static; width: auto; max-height: none; margin: 12px 0; align-items: stretch; }
+.card #reports { align-items: stretch; }
+.card .message { background: #0d0e10; box-shadow: none; }
 #notice { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
   max-width: min(90vw, 640px); text-align: center; white-space: pre-line;
   background: var(--panel); color: var(--warn); font-size: 22px; padding: 16px 20px; border-radius: 10px;
   pointer-events: none; }
+/* В невысоком окне нижняя панель занимает половину экрана — сообщение ставим над ней. */
+@media (max-height: 700px) { #notice { top: 30%; font-size: 17px; padding: 10px 16px; } }
 
 #bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px;
   display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
@@ -42,7 +58,10 @@ body.idle-cursor { cursor: none; }
 #bar.faded { opacity: 0; pointer-events: none; }
 #status { flex: 1 1 320px; background: var(--panel); padding: 8px 12px; border-radius: 8px;
   font-variant-numeric: tabular-nums; }
-.controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#status span { display: block; }
+.low { color: var(--warn) !important; }
+.controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.controls > button, .controls .rec { padding-inline: 14px; }
 
 button { font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 20px;
   padding: 9px 18px; cursor: pointer; }
@@ -62,6 +81,8 @@ button.torch.on { background: var(--torch); color: #000; }
 .segmented button { background: none; padding: 6px 12px; border-radius: 16px; color: #ddd; }
 .segmented button[aria-checked="true"] { background: #fff; color: #000; }
 .segmented button:disabled { opacity: .45; }
+#zoomGroup button { min-width: 34px; padding-inline: 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#zoomGroup #zoomValue { min-width: 50px; }
 button.rec { background: var(--rec); font-weight: 600; }
 button.rec.active { background: #fff; color: var(--rec); }
 
@@ -73,8 +94,10 @@ button.rec.active { background: #fff; color: var(--rec); }
 #codecGroup { display: inline-flex; gap: 8px; align-items: center; }
 #pcHint { flex-basis: 100%; }
 .optLabel { color: #ddd; }
+.segmented.small { margin-top: 0; }
 .segmented.small button { padding: 3px 10px; font-size: 13px; }
 .recLabel { color: #ddd; font-size: 14px; }
+@media (max-width: 1400px) { .recLabel { display: none; } } /* зато все кнопки — в один ряд */
 
 .toggle { display: inline-flex; align-items: center; gap: 8px; background: var(--panel);
   padding: 7px 12px; border-radius: 20px; cursor: pointer; }
@@ -110,7 +133,7 @@ button.ovOpen svg { width: 18px; height: 18px; fill: currentColor; }
 button.ovOpen.on { background: #fff; color: #000; }
 body.ov-open #view { width: calc(100% - var(--ov-w)); }
 body.ov-open #bar, body.ov-open #recFrame { right: var(--ov-w); }
-body.ov-open #toast { right: calc(var(--ov-w) + 16px); }
+body.ov-open > #messages { right: calc(var(--ov-w) + 16px); }
 body.ov-open #connect { right: var(--ov-w); }
 #offlineTicker { margin-top: 8px; }
 body.ov-open #recBadge, body.ov-open #orientWarn, body.ov-open #notice { left: calc((100% - var(--ov-w)) / 2); }
