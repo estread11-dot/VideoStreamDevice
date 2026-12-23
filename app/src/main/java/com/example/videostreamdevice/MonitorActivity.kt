@@ -419,7 +419,7 @@ class MonitorActivity : AppCompatActivity() {
         val starting = flags and Protocol.FLAG_RECORDING_STARTING != 0
         // Связь пропала во время записи: сама запись от связи не зависит, но подтвердить это сейчас нечем.
         // (Если экран камеры на телефоне закрыли или запись уже сохранялась, продолжаться она не может.)
-        val unsure = st == null && client?.cameraClosed != true && state != StreamClient.State.WAITING
+        val unsure = st == null && client?.cameraClosed != true && state != StreamClient.State.WAITING && state != StreamClient.State.REFUSED
         val lostRecording = unsure && flagsBeforeLoss and (Protocol.FLAG_RECORDING or Protocol.FLAG_SAVING) == Protocol.FLAG_RECORDING
         val lostPcRecording = unsure && flagsBeforeLoss and (Protocol.FLAG_PC_RECORDING or Protocol.FLAG_PC_WAITING) != 0
         val lost = lostRecording || lostPcRecording
@@ -448,7 +448,7 @@ class MonitorActivity : AppCompatActivity() {
         binding.txtLost.isVisible = state != StreamClient.State.CONNECTED || !hasFrame || stale
         binding.txtLost.text = when {
             state == StreamClient.State.CONNECTING -> "Подключение к $host…"
-            state == StreamClient.State.WAITING -> stateDetail
+            state == StreamClient.State.WAITING || state == StreamClient.State.REFUSED -> stateDetail
             state == StreamClient.State.RECONNECTING ->
                 stateDetail + (if (lostRecording) "\nЗапись от связи не зависит: пока на телефоне открыт экран камеры, она идёт." else "") +
                     (if (hasFrame) "\nНа экране последний полученный кадр." else "")
@@ -491,6 +491,7 @@ class MonitorActivity : AppCompatActivity() {
             StreamClient.State.CONNECTED -> "● Связь: $host"
             StreamClient.State.CONNECTING -> "○ Подключение: $host"
             StreamClient.State.WAITING -> "○ Ждёт разрешения на телефоне: $host"
+            StreamClient.State.REFUSED -> "○ Подключение отклонено: $host"
             StreamClient.State.RECONNECTING -> "○ Переподключение: $host"
             StreamClient.State.STOPPED -> "Отключено"
         })

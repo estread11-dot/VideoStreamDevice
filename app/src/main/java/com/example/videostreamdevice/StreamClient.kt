@@ -36,8 +36,8 @@ class StreamClient(
     private val cb: Callback,
 ) {
 
-    /** WAITING — связь есть, но на телефоне ещё не разрешили подключение (или отказали). */
-    enum class State { CONNECTING, WAITING, CONNECTED, RECONNECTING, STOPPED }
+    /** WAITING — связь есть, но на телефоне ещё не разрешили подключение; REFUSED — там отказали. */
+    enum class State { CONNECTING, WAITING, REFUSED, CONNECTED, RECONNECTING, STOPPED }
 
     data class Status(val flags: Int, val recordingMs: Long, val rttMs: Int)
 
@@ -229,7 +229,7 @@ class StreamClient(
                         h.flags and Protocol.FLAG_ASKING != 0 -> "Разрешите подключение на телефоне: на его экране появился вопрос."
                         else -> continue // телефон ещё узнаёт, кто мы
                     }
-                    if (text != guestSaid) cb.onState(State.WAITING, text)
+                    if (text != guestSaid) cb.onState(if (h.flags and Protocol.FLAG_DENIED != 0) State.REFUSED else State.WAITING, text)
                     guestSaid = text
                     continue
                 }

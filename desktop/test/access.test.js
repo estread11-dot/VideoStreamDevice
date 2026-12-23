@@ -65,7 +65,7 @@ describe('новый монитор', { skip, concurrency: true }, () => {
     await w.until(() => states(w).includes('approval'), 5000, 'approval');
     phone.deny();
     const m = await w.until(() => w.json.find((x) => x.type === 'state' && /отклонили/.test(x.detail)), 5000, 'denied');
-    assert.equal(m.state, 'approval');
+    assert.equal(m.state, 'refused');
     assert.match(m.detail, /закройте на нём камеру и откройте её ещё раз/);
   });
 

@@ -68,8 +68,8 @@ const VIDEO_END = 8;    // запись закончена, всё снятое 
 
 /**
  * События:
- *  'state'  ({state, detail, host, closed})  state: idle | connecting | approval | connected | reconnecting;
- *                                        approval — связь есть, но на телефоне подключение ещё не разрешили
+ *  'state'  ({state, detail, host, closed})  state: idle | connecting | approval | refused | connected | reconnecting;
+ *                                        approval — связь есть, но на телефоне подключение ещё не разрешили, refused — отказали
  *  'status' ({flags, recordingMs, rttMs, msg})  состояние приходит с каждым сообщением; msg — его вид (MSG_*)
  *  'frame'  ({rotation, jpeg, captureMs})   captureMs — время съёмки по часам телефона
  *  'audio'  ({rate, captureUs, pcm})        PCM 16 бит моно; captureUs — время первого отсчёта
@@ -156,10 +156,11 @@ class PhoneLink extends EventEmitter {
   /** Телефон ответил, но пока не допускает: незнакомый компьютер должен разрешить человек. */
   _waiting(flags) {
     if (!(flags & (FLAG_ASKING | FLAG_DENIED))) return; // ещё узнаёт, кто мы
-    const detail = flags & FLAG_DENIED
+    const state = flags & FLAG_DENIED ? 'refused' : 'approval';
+    const detail = state === 'refused'
       ? 'На телефоне отклонили подключение этого компьютера. Чтобы телефон спросил снова, закройте на нём камеру и откройте её ещё раз.'
       : 'Разрешите подключение на телефоне: на его экране появился вопрос.';
-    if (this.state !== 'approval' || this.detail !== detail) this._setState('approval', detail);
+    if (this.state !== state) this._setState(state, detail);
   }
 
   /** Почему сейчас нет связи и что делать. */

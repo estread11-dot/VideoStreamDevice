@@ -220,6 +220,23 @@ test('связь пропала во время записи на компьют
   assert.equal(w.ui.recBadge.textContent, 'СОХРАНЕНИЕ ФАЙЛА… 45 %');
 });
 
+test('телефон ещё не разрешил подключение или отказал: окно объясняет, а кнопок управления нет', (t) => {
+  const w = openWindow(t);
+  const say = (state, detail) => w.say({ type: 'state', state, detail, host: '192.168.1.23' });
+  say('approval', 'Разрешите подключение на телефоне: на его экране появился вопрос.');
+  assert.equal(w.ui.connect.hidden, true);
+  assert.match(w.ui.notice.textContent, /^Разрешите подключение на телефоне/);
+  assert.match(w.ui.statusText.textContent, /Ждёт разрешения на телефоне: 192\.168\.1\.23/);
+  assert.deepEqual([w.ui.btnTorch.hidden, w.ui.recGroup.hidden, w.ui.zoomGroup.hidden, w.ui.oldPhone.hidden], [true, true, true, true]);
+  w.key('KeyR'); w.key('KeyL');
+  assert.deepEqual(w.commands(), []);
+  say('refused', 'На телефоне отклонили подключение этого компьютера.');
+  assert.match(w.ui.notice.textContent, /отклонили/);
+  assert.match(w.ui.statusText.textContent, /Подключение отклонено/);
+  w.connected();
+  assert.equal(w.ui.recGroup.hidden, false);
+});
+
 test('связь пропала, пока телефон записывал в свою память', (t) => {
   const w = openWindow(t);
   w.connected(READY | F.RECORDING);
