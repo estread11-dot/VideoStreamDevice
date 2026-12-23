@@ -9,7 +9,7 @@ class El {
     const names = new Set();
     this.classList = {
       add: (n) => { names.add(n); }, remove: (n) => { names.delete(n); }, contains: (n) => names.has(n),
-      toggle: (n, on = !names.has(n)) => { if (on) names.add(n); else names.delete(n); },
+      toggle: (n, on = !names.has(n)) => { if (on) names.add(n); else names.delete(n); return on; },
     };
   }
   append(...kids) {

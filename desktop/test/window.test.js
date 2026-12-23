@@ -18,7 +18,7 @@ const READY = F.REMOTE | F.AUDIO | F.CAMERA_READY | F.H264;
 const PHONE = { battery: 64, charging: false, hot: false, freeMb: 20000, recordMinutes: 140, zoom: 100, zoomMin: 60, zoomMax: 800 };
 
 /** Открытое окно, связь с сервером и ручные часы. saved — что окно запомнило в прошлый раз. */
-function openWindow(t, { hello = {}, pc = {}, saved = {} } = {}) {
+function openWindow(t, { hello = {}, pc = {}, saved = {}, overlay = {} } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: new Date(2026, 11, 23, 14, 0).getTime() });
   const doc = new El('document');
   const make = (tag) => new (tag === 'canvas' ? Canvas : El)(tag, doc);
@@ -37,7 +37,7 @@ function openWindow(t, { hello = {}, pc = {}, saved = {} } = {}) {
     send(text) { this.sent.push(JSON.parse(text)); }
   }
   const w = {
-    ui: ids, doc, bar, saved, sockets, locks: [], questions: [], answer: true,
+    ui: ids, doc, bar, saved, overlay, sockets, locks: [], questions: [], answer: true,
     get ws() { return sockets.at(-1); },
     /** Команды серверу, кроме подтверждений кадров. */
     commands: () => w.ws.sent.filter((m) => m.cmd !== 'ack'),
@@ -66,6 +66,7 @@ function openWindow(t, { hello = {}, pc = {}, saved = {} } = {}) {
     navigator: { wakeLock: { request: async () => { const lock = { released: false, addEventListener() {}, release: async () => { lock.released = true; } }; w.locks.push(lock); return lock; } } },
     AudioContext: class { constructor() { throw new Error('без звука'); } }, ResizeObserver: class { observe() {} },
     HTMLInputElement: class {}, Element: class {}, DataView, Uint8Array, Blob, createImageBitmap: async () => ({ width: 1280, height: 720, close() {} }),
+    overlayPanel: Object.assign(overlay, { onReconnect() {}, onState() {}, renderButton() {}, close() { overlay.open = false; } }),
     confirm: (text) => { w.questions.push(text); return w.answer; }, prompt: () => null,
   });
   for (const code of CODE) vm.runInContext(code, context);
@@ -218,10 +219,21 @@ test('панель управления прячется кнопкой и кл�
   w.connected();
   const wide = () => w.doc.body.classList.contains('wide');
   assert.equal(wide(), false);
+  // Открыты надписи — на их место возвращается управление; во весь экран панель прячется сама.
+  w.overlay.open = true;
+  w.key('KeyP');
+  assert.deepEqual([wide(), w.overlay.open], [false, false]);
+  w.doc.fullscreenElement = w.doc.body;
+  w.key('KeyP');
+  assert.equal(wide(), false);
+  w.doc.fullscreenElement = null;
   w.key('KeyP');
   assert.deepEqual([wide(), w.saved.wide], [true, '1']);
   w.ui.btnSide.onclick();
   assert.deepEqual([wide(), w.saved.wide], [false, '0']);
+  w.say({ type: 'state', state: 'idle', detail: 'Отключено.', host: '' });
+  w.key('KeyP');
+  assert.equal(wide(), false, 'на экране подключения панели нет');
   t.mock.timers.reset();
   assert.equal(openWindow(t, { saved: { wide: '1' } }).doc.body.classList.contains('wide'), true);
 });
@@ -238,6 +250,40 @@ test('QR-код виден, пока компьютер в сети, и меня
   assert.notEqual(w.ui.pairPath.d, first);
   w.say({ type: 'pair', text: '' });
   assert.equal(w.ui.pairBox.hidden, true);
+  w.say({ type: 'pair', text: 'VSD1:ABCDEFGHJKLM:50000:192.168.1.10' });
+  w.close();
+  assert.equal(w.ui.pairBox.hidden, true, 'программа не отвечает — звать некого');
+});
+
+test('телефон позвал по QR-коду: в поле — его адрес, а не прежний', (t) => {
+  const w = openWindow(t, { hello: { lastHost: '192.168.1.40' } });
+  assert.equal(w.ui.host.value, '192.168.1.40');
+  w.say({ type: 'state', state: 'connecting', detail: 'Подключение к 192.168.1.23…', host: '192.168.1.23', address: '192.168.1.23' });
+  assert.equal(w.ui.host.value, '192.168.1.23');
+});
+
+test('запись началась, пока открыты надписи: на экран возвращается кнопка «Остановить»', (t) => {
+  const w = openWindow(t);
+  w.connected();
+  w.overlay.open = true;
+  w.status(READY | F.RECORDING);
+  assert.deepEqual([w.overlay.open, w.ui.btnRec.textContent], [false, 'Остановить запись']);
+  w.overlay.open = true; // открыли сами, чтобы посмотреть, — не закрываем
+  w.tick(1000);
+  assert.equal(w.overlay.open, true);
+});
+
+test('во весь экран: на экране подключения вид обычный', (t) => {
+  const w = openWindow(t);
+  const full = () => ['full', 'fs'].filter((c) => w.doc.body.classList.contains(c));
+  w.doc.fullscreenElement = w.doc.documentElement;
+  w.tick(250);
+  assert.deepEqual(full(), ['full']);
+  w.connected();
+  assert.deepEqual(full(), ['full', 'fs']);
+  w.doc.fullscreenElement = null;
+  w.tick(250);
+  assert.deepEqual(full(), []);
 });
 
 test('связь пропала во время записи на компьютер: видно, что запись продолжается', (t) => {
@@ -297,6 +343,13 @@ test('пока телефон ни разу не ответил, список т
   assert.deepEqual(shown(), [false, true, true]);
   assert.match(w.ui.connectState.textContent, /не отвечает/);
   assert.match(w.ui.statusText.textContent, /Переподключение: 192\.168\.1\.23/);
+  // Прошлая запись ещё сохраняется — это видно и здесь; от попыток можно отказаться.
+  w.pc({ state: 'saving', phase: 'muxing', progress: 0.3 });
+  assert.match(w.ui.connectState.textContent, /^Сохранение файла… 30 %\nТелефон/);
+  w.pc();
+  assert.equal(w.ui.btnStopSeek.hidden, false);
+  w.ui.btnStopSeek.onclick();
+  assert.deepEqual(w.commands().at(-1), { cmd: 'disconnect' });
   say('connected', 'Подключено', true);
   assert.deepEqual(shown(), [true, false, false]);
   say('reconnecting', 'Нет связи с телефоном. Переподключение (попытка 1)…', true);

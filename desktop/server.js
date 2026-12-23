@@ -206,7 +206,7 @@ link.on('state', (s) => {
   clearTimeout(statusTimer);
   statusTimer = null;
   statusSentFlags = -1;
-  broadcast({ type: 'state', ...s });
+  broadcast({ type: 'state', ...s, address: config.lastHost || '' });
   pcLinkState(s.state);
 });
 link.on('warning', (text) => broadcast({ type: 'warning', text }));
@@ -320,10 +320,14 @@ function pairRefresh() {
 }
 setInterval(() => { if (clients.size) pairRefresh(); }, 1000).unref();
 
+let pairAt = 0;
 discovery.on('pair', ({ key, host, port }) => {
   if (key !== pairKey || link.state === 'connected') return; // чужой или уже использованный код
-  // Телефон повторяет приглашение, пока мы не подключимся.
-  if (link.state !== 'idle' && link.host === host && link.port === port && link.hello.endsWith(`\n${key}`)) return;
+  // Телефон повторяет приглашение, пока мы не подключимся, а если он сразу в двух сетях (Wi‑Fi и кабель) — с двух адресов:
+  // каждому даём полторы секунды, чтобы попытки не перебивали друг друга.
+  const trying = link.state !== 'idle' && link.hello.endsWith(`\n${key}`);
+  if (trying && ((link.host === host && link.port === port) || performance.now() - pairAt < 1500)) return;
+  pairAt = performance.now();
   log('paired by QR code', host, port);
   connectTo(port === PHONE_PORT ? host : `${host}:${port}`, { host, port, key });
 });

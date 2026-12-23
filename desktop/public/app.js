@@ -31,7 +31,7 @@ const ui = {
   qualityButtons: [...document.querySelectorAll('[data-quality]')],
   codecButtons: [...document.querySelectorAll('[data-codec]')],
   recFrame: $('recFrame'), recBadge: $('recBadge'), orientWarn: $('orientWarn'), notice: $('notice'),
-  pairBox: $('pairBox'), pairCode: $('pairCode'), pairPath: $('pairPath'),
+  btnStopSeek: $('btnStopSeek'), pairBox: $('pairBox'), pairCode: $('pairCode'), pairPath: $('pairPath'),
   messages: $('messages'), messagesHome: $('messagesHome'), reports: $('reports'), btnReleases: $('btnReleases'),
   toast: $('toast'), toastText: $('toastText'), toastShow: $('toastShow'), toastClose: $('toastClose'),
 };
@@ -49,6 +49,7 @@ const st = {
   about: '',              // компьютер и версия программы — для нижней строки экрана подключения
   status: null,
   phone: null,            // заряд, место, увеличение (телефон с приложением 0.8+)
+  wasIdle: true,          // до этого ничего не записывалось
   phoneRecording: false,  // перед обрывом связи телефон записывал в свою память
   otherPcAt: 0,           // с какого времени телефон передаёт запись другому компьютеру
   pc: { state: 'idle' },
@@ -125,6 +126,7 @@ function openSocket() {
     // Что с телефоном и записью, знала только программа: прежнее состояние — уже неправда.
     st.link = 'idle'; st.status = null; st.phone = null; st.phoneRecording = false;
     st.pc = { ...st.pc, state: 'idle', preparing: false, linkLost: false };
+    renderPairCode(''); // ответить телефону сейчас некому
     render();
     setTimeout(openSocket, 2000);
   };
@@ -156,6 +158,7 @@ function onJson(m) {
         st.phoneRecording = (st.status.flags & (F.RECORDING | F.SAVING)) === F.RECORDING;
       } else if (m.state !== 'reconnecting') st.phoneRecording = false;
       st.link = m.state; st.detail = m.detail; st.host = m.host || st.host; st.closed = !!m.closed; st.met = !!m.met;
+      if (m.state === 'connecting' && m.address) ui.host.value = m.address; // телефон мог позвать сам, по QR-коду
       if (m.state !== 'connected') { st.status = null; st.phone = null; st.otherPcAt = 0; }
       if (m.state === 'idle') clearPicture();
       break;
@@ -490,11 +493,18 @@ function render() {
     }
   } else if (!active) {
     const warn = now < st.warningUntil ? st.warning : '';
-    ui.connectState.textContent = warn || (st.detail && st.detail !== 'Отключено.' ? st.detail : '');
+    // Прошлая запись могла ещё не сохраниться, а человек уже отключился или подключается к другому телефону.
+    ui.connectState.textContent = [st.pc.state === 'saving' ? badgeText('pc-saving') : '',
+      warn || (st.detail && st.detail !== 'Отключено.' ? st.detail : '')].filter(Boolean).join('\n');
   }
+  ui.btnStopSeek.hidden = !(st.serverOk && seeking);
+  markFullscreen();
 
   const status = st.link === 'connected' ? st.status : null;
   const rs = recState();
+  // Запись началась — надписи уже не поменять: возвращаем на их место панель с кнопкой «Остановить».
+  if (rs !== 'idle' && st.wasIdle && typeof overlayPanel !== 'undefined') overlayPanel.close();
+  st.wasIdle = rs === 'idle';
   const badge = badgeText(rs);
   const lost = rs === 'pc-recording' && !!st.pc.linkLost;
   ui.recBadge.hidden = !badge;
@@ -729,6 +739,7 @@ ui.btnDisconnect.onclick = () => {
   if (st.pc.state === 'recording' && !confirm('Идёт запись на компьютер. Остановить запись и отключиться?')) return;
   send({ cmd: 'disconnect' });
 };
+ui.btnStopSeek.onclick = () => send({ cmd: 'disconnect' });
 ui.mirror.onchange = () => { storageSet('mirror', ui.mirror.checked ? '1' : '0'); draw(); };
 ui.btnTorch.onclick = toggleTorch;
 ui.btnRec.onclick = toggleRecording;
@@ -760,6 +771,12 @@ window.addEventListener('beforeunload', (e) => {
   if (st.pc.state === 'recording' || st.pc.state === 'starting') { e.preventDefault(); e.returnValue = ''; }
 });
 
+/** Во весь экран остаётся одна картинка; у экрана подключения вид обычный, но с кнопкой выхода вверху. */
+function markFullscreen() {
+  const full = !!document.fullscreenElement;
+  document.body.classList.toggle('full', full);
+  document.body.classList.toggle('fs', full && ui.connect.hidden);
+}
 function toggleFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen();
   else document.documentElement.requestFullscreen().catch(() => {});
@@ -768,18 +785,19 @@ ui.btnFull.onclick = toggleFullscreen;
 ui.btnExitFull.onclick = toggleFullscreen;
 canvas.addEventListener('dblclick', toggleFullscreen);
 document.addEventListener('fullscreenchange', () => {
-  document.body.classList.toggle('fs', !!document.fullscreenElement);
+  markFullscreen();
   wake();
   requestAnimationFrame(draw);
 });
 
 /** Спрятать панель управления, чтобы картинка была больше; клавиши при этом действуют. */
-function toggleSide(wide = !document.body.classList.contains('wide')) {
-  document.body.classList.toggle('wide', wide);
-  storageSet('wide', wide ? '1' : '0');
+function toggleSide() {
+  if (ui.stage.hidden || document.fullscreenElement) return; // её там нет или она прячется сама
+  if (typeof overlayPanel !== 'undefined' && overlayPanel.open) { overlayPanel.close(); return; } // надписи стоят на её месте
+  storageSet('wide', document.body.classList.toggle('wide') ? '1' : '0');
 }
-ui.btnSide.onclick = () => toggleSide();
-if (storageGet('wide', '0') === '1') toggleSide(true);
+ui.btnSide.onclick = toggleSide;
+document.body.classList.toggle('wide', storageGet('wide', '0') === '1');
 
 // ---------------- Темы ----------------
 

@@ -686,5 +686,6 @@ const overlayPanel = (() => {
       send({ cmd: 'tickerRecent' }); // ответ заодно покажет, что стало с обработкой видео
     },
     get open() { return ov.open; },
+    close() { if (ov.open) setOpen(false); },
   };
 })();

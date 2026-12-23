@@ -43,7 +43,7 @@ button:disabled { opacity: .45; cursor: default; }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 button.primary { background: var(--button); border-color: var(--button); color: var(--accent-text); font-weight: 600; }
-button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--button) 90%, var(--text)); border-color: transparent; }
+button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--button) 88%, #000); border-color: transparent; }
 button.link { background: none; border: 0; min-height: 0; padding: 3px 5px; border-radius: 6px; color: var(--link); }
 button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
 a { color: var(--link); }
@@ -124,6 +124,7 @@ button.row:hover:not(:disabled), label.row:hover { background: var(--hover); }
 .tool.wide { padding: 0 13px 0 10px; border-color: var(--border); margin-left: 6px; }
 .tool[aria-expanded="true"] { background: var(--pressed); border-color: var(--accent); }
 body.no-phone .withPhone { display: none; }
+body.no-phone.full #btnFull { display: inline-flex; } /* экран подключения во весь экран: видно, как выйти */
 
 #themeMenu { position: absolute; top: calc(100% + 6px); right: 12px; width: 268px; padding: 8px; display: grid; gap: 6px;
   background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 14px 40px rgba(0, 0, 0, .45); }
@@ -149,8 +150,8 @@ body.no-phone .withPhone { display: none; }
   display: flex; align-items: center; gap: 9px; padding: 6px 15px 7px; border-radius: 18px; background: var(--rec); color: #fff;
   font-weight: 600; font-size: 16px; font-variant-numeric: tabular-nums; pointer-events: none; box-shadow: 0 4px 16px rgba(0, 0, 0, .35); }
 #recBadge.live::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%; background: #fff; animation: pulse 1.2s ease-in-out infinite; }
-#recBadge.lost { background: var(--warn); color: #201400; }
-#recBadge.lost::before { background: #201400; }
+#recBadge.lost { background: var(--warn); color: var(--bg); }
+#recBadge.lost::before { background: currentColor; }
 #orientWarn { position: absolute; left: calc(var(--x) + var(--w) / 2); top: calc(var(--y) + 62px); transform: translateX(-50%); width: max-content;
   max-width: min(calc(100% - 28px), 560px); text-align: center; background: var(--panel); color: var(--warn); border: 1px solid var(--warn);
   padding: 9px 14px; border-radius: 12px; pointer-events: none; }
@@ -199,13 +200,15 @@ kbd { font: 600 11px/1 "Cascadia Mono", Consolas, monospace; color: var(--text);
 body.wide:not(.fs, .ov-open) #side { display: none; }
 
 /* ---------------- Экран подключения ---------------- */
-#connect { grid-area: 2 / 1; min-width: 0; overflow: auto; user-select: text; padding: 26px 32px; display: grid; align-content: safe center; justify-content: center;
+#connect { grid-area: 2 / 1; container-type: inline-size; min-width: 0; overflow: auto; user-select: text; padding: 26px 32px; display: grid; align-content: safe center; justify-content: center;
   grid-template-columns: minmax(0, 860px);
   background: radial-gradient(900px 480px at 50% -12%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%), var(--bg); }
 h1 { font: 600 27px/1.25 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.01em; }
 .intro p { margin-top: 5px; font-size: 15px; color: var(--dim); }
-#connect #connectState { margin-top: 14px; font-size: 14px; }
-#connect #connectState:empty { display: none; }
+#connectLine { display: flex; align-items: baseline; gap: 14px; margin-top: 14px; }
+#connectLine:has(#connectState:empty) { display: none; }
+#connectState { flex: 1; font-size: 14px; white-space: pre-line; }
+#btnStopSeek { flex: none; }
 #connectState.busy { padding-left: 24px; position: relative; }
 #connectState.busy::before { content: ""; position: absolute; left: 1px; top: 4px; width: 13px; height: 13px; border-radius: 50%; border: 2px solid var(--border);
   border-top-color: var(--accent); animation: spin .9s linear infinite; }
@@ -334,9 +337,9 @@ body.fs.idle #side { opacity: 0; transform: translateX(24px); pointer-events: no
   .tool.wide { padding: 0 9px; }
 }
 @media (max-height: 740px) { #keys { display: none; } }
-/* Экран подключения в узком окне: код — под списком телефонов, пояснение — рядом с кодом. */
-@media (max-width: 800px) {
-  #connect { padding: 18px 20px; align-content: start; }
+/* Экран подключения узкий (небольшое окно или рядом открыты надписи): код — под списком телефонов, пояснение — рядом с кодом. */
+@media (max-width: 800px) { #connect { padding: 18px 20px; align-content: start; } }
+@container (max-width: 730px) {
   h1 { font-size: 23px; }
   .ways { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 14px; }
   #pairBox { grid-template-columns: auto minmax(0, 1fr); column-gap: 18px; justify-items: start; align-items: center; }

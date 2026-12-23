@@ -89,6 +89,20 @@ describe('телефон считал код', { concurrency: true }, () => {
     assert.equal(w.last('state').state, 'connected');
   });
 
+  test('телефон зовёт с двух адресов, а отвечает только один: попытки не перебивают друг друга', async (t) => {
+    const { phone, w, code, invite } = await meet(t);
+    phone.known = null; // пускает всех
+    const [, key] = code();
+    let stop = false;
+    t.after(() => { stop = true; });
+    (async () => { while (!stop) { await invite(key, 1); await invite(key); await sleep(100); } })();
+    await w.until(() => connected(w), 8000, 'connected');
+    stop = true;
+    const tries = w.json.filter((m) => m.type === 'state' && m.state === 'connecting').length;
+    assert.equal(tries, 2);
+    assert.equal(w.last('state').address, phone.host);
+  });
+
   test('чужой ключ не действует, а при подключении по адресу ключ не рассказываем', async (t) => {
     const { phone, w, code, invite } = await meet(t);
     await invite('A'.repeat(12));

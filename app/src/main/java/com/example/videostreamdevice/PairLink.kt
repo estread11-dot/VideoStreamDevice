@@ -49,16 +49,21 @@ class PairCaller(context: Context) {
      * оттуда брандмауэр Windows точно не ругается, ведь программа на компьютере сама ищет телефоны этим способом.
      */
     private fun open(): List<DatagramSocket> {
-        @Suppress("DEPRECATION") // замена — подписка на сети, а нам нужен их список один раз
-        val local = connectivity.allNetworks.filter { n ->
-            val c = connectivity.getNetworkCapabilities(n)
-            c != null && (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+        val local = try {
+            @Suppress("DEPRECATION") // замена — подписка на сети, а нам нужен их список один раз
+            connectivity.allNetworks.filter { n ->
+                val c = connectivity.getNetworkCapabilities(n)
+                c != null && (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            }
+        } catch (e: Exception) { // на некоторых телефонах с Android 11 система отвечает SecurityException
+            Log.w(TAG, "networks", e)
+            emptyList()
         }
         return (listOf<Network?>(null) + local).flatMap { network -> listOfNotNull(socket(network, 0), socket(network, MDNS_PORT)) }
     }
 
     private fun socket(network: Network?, port: Int): DatagramSocket? {
-        val s = DatagramSocket(null as SocketAddress?)
+        val s = try { DatagramSocket(null as SocketAddress?) } catch (e: Exception) { Log.w(TAG, "socket", e); return null }
         return try {
             s.reuseAddress = true // этот порт занят и самой системой
             s.bind(InetSocketAddress(port))

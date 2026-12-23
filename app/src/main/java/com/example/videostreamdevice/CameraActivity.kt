@@ -2425,7 +2425,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     override fun onViewerConnected(viewer: Int, address: String) {
         main.post {
             viewersAt = 0 // строка «Зритель» обновится сразу
-            if (address in calledHosts) onCalledCame("") // он сам искал этот телефон и успел раньше, чем пришло приглашение
+            // Он и сам искал этот телефон и успел раньше, чем пришло приглашение. Если с ключом — сначала представится, поэтому ждём.
+            if (address in calledHosts) main.postDelayed({ if (address in calledHosts) onCalledCame("") }, 2_000)
         }
     }
 

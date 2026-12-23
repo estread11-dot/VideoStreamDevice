@@ -213,6 +213,7 @@ class MonitorActivity : AppCompatActivity() {
             .hideSoftInputFromWindow(binding.editHost.windowToken, 0)
         host = h
         autoConnect = false
+        called = false
         startClient(h, port, key)
     }
 
@@ -287,10 +288,21 @@ class MonitorActivity : AppCompatActivity() {
         }
     }
 
-    /** Телефон считал код с экрана. Приглашение он повторяет, пока мы не подключимся. */
+    /**
+     * Телефон считал код с экрана. Приглашение он повторяет, пока мы не подключимся, а если он сразу в двух сетях
+     * (Wi‑Fi и кабель) — с двух адресов: каждому даём полторы секунды.
+     */
     private fun onPhoneCalls(key: String, phoneHost: String, port: Int) {
-        if (key == pairKey && client == null) connect(phoneHost, port, key)
+        if (key != pairKey) return
+        val now = SystemClock.elapsedRealtime()
+        if (client != null && (!called || phoneHost == host || now - calledAt < 1500 || state == StreamClient.State.WAITING)) return
+        connect(phoneHost, port, key)
+        called = true
+        calledAt = now
     }
+    /** Нынешнее подключение начато по приглашению телефона, и ответа пока нет. */
+    private var called = false
+    private var calledAt = 0L
 
     private var clientGen = 0
 
@@ -323,6 +335,7 @@ class MonitorActivity : AppCompatActivity() {
         stateDetail = detail
         if (s == StreamClient.State.CONNECTED) {
             pairKey = QrPair.newKey()
+            called = false
             flagsBeforeLoss = 0
         } else {
             lastStatus?.let { flagsBeforeLoss = it.flags }
