@@ -68,7 +68,9 @@ jobs:
           Invoke-Setup (Get-Item dist\CameraMonitor-Setup-*.exe).FullName ($silent + '/TASKS=desktopicon' + "/DIR=$dir")
           $links = 'Desktop', 'Programs' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'Монитор камеры.lnk' }
           foreach ($link in $links) {
-            $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+            # На английской Windows WScript.Shell не открывает файлы с русскими именами — читаем копию.
+            Copy-Item $link "$env:RUNNER_TEMP\check.lnk" -Force
+            $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:RUNNER_TEMP\check.lnk")
             $icon = ($s.IconLocation -split ',')[0]
             if ($s.TargetPath -ne "$dir\CameraMonitor.exe" -or -not (Test-Path $icon)) { throw "Ярлык ${link}: программа $($s.TargetPath), значок $icon" }
             "$link — значок $icon"
