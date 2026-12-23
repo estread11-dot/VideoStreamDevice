@@ -16,10 +16,13 @@ const KEY = 'K7Q2M9XB4TPA';
 test('в коде — ключ, порт и адреса: сначала домашней сети, не больше четырёх', () => {
   assert.match(pair.newKey(), /^[A-Z2-9]{12}$/);
   assert.notEqual(pair.newKey(), pair.newKey());
-  assert.equal(pair.codeText(KEY, 52344, ['169.254.7.7', '100.64.0.3', '172.20.0.1', '10.0.0.5', '192.168.1.10', '192.168.1.10', '10.8.0.2']),
-    `VSD1:${KEY}:52344:192.168.1.10/10.0.0.5/10.8.0.2/172.20.0.1`);
-  assert.equal(pair.codeText(KEY, 52344, ['169.254.7.7']), '', 'сети нет');
-  assert.equal(pair.codeText(KEY, 0, ['192.168.1.10']), '', 'поиск ещё не запущен');
+  const code = (list, port = 52344) => pair.codeText(KEY, port, Object.entries(list).map(([name, address]) => ({ name, address })));
+  assert.equal(code({ 'Wi-Fi': '192.168.1.10', Ethernet: '192.168.1.10' }), `VSD1:${KEY}:52344:192.168.1.10`);
+  assert.equal(code({ 'VMware Network Adapter VMnet1': '192.168.126.1', 'VirtualBox Host-Only Network': '192.168.56.1', 'vEthernet (WSL)': '172.20.0.1',
+    'VMware Network Adapter VMnet8': '192.168.33.1', 'Подключение по локальной сети': '10.0.0.5', 'Беспроводная сеть': '192.168.1.10', Bluetooth: '169.254.7.7' }),
+  `VSD1:${KEY}:52344:192.168.1.10/10.0.0.5/192.168.126.1/192.168.56.1`);
+  assert.equal(code({ Bluetooth: '169.254.7.7' }), '', 'сети нет');
+  assert.equal(code({ 'Wi-Fi': '192.168.1.10' }, 0), '', 'поиск ещё не запущен');
 });
 
 test('приглашение с телефона: чужое и испорченное пропускаем', () => {

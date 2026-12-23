@@ -101,18 +101,20 @@ function parseResponse(msg, senderAddress) {
   return result;
 }
 
-function ipv4Interfaces() {
+/** Сетевые адаптеры, подключённые к какой-нибудь сети: [{ name, address }]. */
+function adapters() {
   const out = [];
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const i of list || []) if (i.family === 'IPv4' && !i.internal) out.push(i.address);
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const i of list || []) if (i.family === 'IPv4' && !i.internal) out.push({ name, address: i.address });
   }
   return out;
 }
+const ipv4Interfaces = () => adapters().map((i) => i.address);
 
 /**
  * События: 'change' (массив {name, host, port}); 'pair' ({key, host, port}) — телефон считал QR-код с экрана.
- * Для второго отдельного порта не нужно: брандмауэр Windows пропускает к нам пакеты именно сюда, потому что отсюда мы
- * только что спрашивали всю сеть.
+ * Приглашение он присылает на тот же порт, с которого мы ищем телефоны: сюда брандмауэр Windows пропускает ответы,
+ * потому что мы только что спрашивали всю сеть.
  */
 class Discovery extends EventEmitter {
   constructor() {
@@ -128,8 +130,8 @@ class Discovery extends EventEmitter {
     return s ? s.sock.address().port : 0;
   }
 
-  /** Адреса этого компьютера в сетях, к которым он подключён. */
-  get addresses() { return ipv4Interfaces(); }
+  /** Адреса этого компьютера в сетях, к которым он подключён: [{ name, address }]. */
+  get addresses() { return adapters(); }
 
   get list() { return [...this.found.values()].map(({ name, host, port }) => ({ name, host, port })); }
 

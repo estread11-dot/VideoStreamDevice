@@ -435,7 +435,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         // запись корректно завершаем, чтобы файл не повредился. Подсветка гаснет вместе с камерой.
         setDimmed(false)
         setScanning(false)
-        stopCalling()
+        if (calledHosts.isNotEmpty()) { stopCalling(); hideMessage() }
         torchTestJob?.cancel() // проверка подсветки прервана — камера вернётся в обычный режим
         stopPhoneRecording()
         stopPcRecording(chime = false)
@@ -1017,6 +1017,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     private var qrLuma = ByteArray(0)
     private var qrAt = 0L
     private val caller by lazy { PairCaller(this) }
+    /** Адреса монитора, код которого считали и которого сейчас зовём; пусто — не зовём. */
+    private var calledHosts = emptyList<String>()
     private val scanBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = setScanning(false)
     }
@@ -1038,12 +1040,12 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         if (!qrBusy.compareAndSet(false, true)) return
         qrAt = now
         val plane = image.planes[0]
-        val size = plane.rowStride * image.height
-        if (qrLuma.size != size) qrLuma = ByteArray(size)
+        // Размеры запоминаем сейчас: когда до них дойдёт другой поток, кадр уже вернётся камере.
+        val (stride, w, h) = Triple(plane.rowStride, image.width, image.height)
+        if (qrLuma.size != stride * h) qrLuma = ByteArray(stride * h)
         val buffer = plane.buffer.duplicate().apply { rewind() }
-        buffer.get(qrLuma, 0, min(size, buffer.remaining()))
-        val (w, h) = image.width to image.height
-        readQr { qrReader.read(qrLuma, plane.rowStride, w, h) }
+        buffer.get(qrLuma, 0, min(qrLuma.size, buffer.remaining()))
+        readQr { qrReader.read(qrLuma, stride, w, h) }
     }
 
     /** Резервный режим: отдельных кадров камеры нет, ищем код на снимке экрана предпросмотра. */
@@ -1088,6 +1090,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             showMessage("Телефон не в сети. Подключите его к той же сети Wi‑Fi, что и монитор, и считайте код ещё раз.", hideAfterMs = 15_000)
             return
         }
+        calledHosts = code.hosts
         server.invite(code.key)
         caller.start(code)
         main.removeCallbacks(callFailed)
@@ -1096,9 +1099,15 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     }
 
     private fun stopCalling() {
+        calledHosts = emptyList()
         main.removeCallbacks(callFailed)
         caller.stop()
         server.invite("")
+    }
+
+    private fun onCalledCame(name: String) {
+        stopCalling()
+        showMessage(if (name.isEmpty()) "Монитор подключён." else "Монитор «$name» подключён.", hideAfterMs = 6_000)
     }
 
     private val callFailed = Runnable {
@@ -2410,14 +2419,14 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     }
 
     override fun onInvitedCame(name: String) {
-        main.post {
-            stopCalling()
-            showMessage(if (name.isEmpty()) "Монитор подключён." else "Монитор «$name» подключён.", hideAfterMs = 6_000)
-        }
+        main.post { onCalledCame(name) }
     }
 
     override fun onViewerConnected(viewer: Int, address: String) {
-        main.post { viewersAt = 0 } // строка «Зритель» обновится сразу
+        main.post {
+            viewersAt = 0 // строка «Зритель» обновится сразу
+            if (address in calledHosts) onCalledCame("") // он сам искал этот телефон и успел раньше, чем пришло приглашение
+        }
     }
 
     override fun onViewerGone(viewer: Int) {

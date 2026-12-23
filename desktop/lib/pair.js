@@ -11,10 +11,15 @@ const MAX_ADDRESSES = 4;
 
 const newKey = () => [...randomBytes(KEY_LENGTH)].map((b) => LETTERS[b & 31]).join('');
 
-/** Домашние сети — первыми: виртуальных адаптеров (VPN, WSL) на компьютере бывает много, а в код помещаются четыре адреса. */
+/**
+ * В код помещаются четыре адреса, а сетевых адаптеров бывает больше: виртуальные машины, WSL, VPN. Настоящие сети — первыми.
+ * @param list [{ name, address }], name — название адаптера в Windows
+ */
 function pickAddresses(list) {
-  const rank = (a) => (a.startsWith('192.168.') ? 0 : a.startsWith('10.') ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(a) ? 2 : 3);
-  return [...new Set(list)].filter((a) => !a.startsWith('169.254.')).sort((a, b) => rank(a) - rank(b)).slice(0, MAX_ADDRESSES);
+  const rank = ({ name, address }) => (/vEthernet|virtual|vmware|hyper-v|wsl|docker|vpn|tailscale|zerotier|hamachi|radmin/i.test(name) ? 10 : 0)
+    + (address.startsWith('192.168.') ? 0 : address.startsWith('10.') ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(address) ? 2 : 3);
+  const real = list.filter((i) => !i.address.startsWith('169.254.')).sort((a, b) => rank(a) - rank(b));
+  return [...new Set(real.map((i) => i.address))].slice(0, MAX_ADDRESSES);
 }
 
 /** Текст QR-кода; только знаки, для которых код получается мелким: цифры, заглавные буквы и «:./». '' — показывать нечего. */

@@ -223,32 +223,25 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Поиск QR-кода монитора: картинка с камеры, рамка и подсказка; остальные кнопки спрятаны. -->
-    <LinearLayout
+    <!-- Поиск QR-кода монитора: картинка с камеры, рамка посередине и подсказка; остальные кнопки спрятаны. -->
+    <FrameLayout
         android:id="@+id/scanPanel"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center_horizontal"
-        android:orientation="vertical"
-        android:padding="12dp"
+        android:clipToPadding="false"
         android:visibility="gone">
 
-        <FrameLayout
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
-
-            <View
-                android:layout_width="190dp"
-                android:layout_height="190dp"
-                android:layout_gravity="center"
-                android:background="@drawable/scan_frame" />
-        </FrameLayout>
+        <View
+            android:layout_width="184dp"
+            android:layout_height="184dp"
+            android:layout_gravity="center"
+            android:background="@drawable/scan_frame" />
 
         <TextView
             android:id="@+id/txtScan"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_gravity="top|center_horizontal"
             android:accessibilityLiveRegion="polite"
             android:background="@drawable/overlay_box"
             android:gravity="center"
@@ -263,10 +256,10 @@
             style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_gravity="bottom|center_horizontal"
             android:minWidth="160dp"
             android:text="@string/cancel" />
-    </LinearLayout>
+    </FrameLayout>
 
     <!-- «Притушенный» экран: съёмка идёт, а экран почти не тратит заряд и не греет телефон. -->
     <FrameLayout

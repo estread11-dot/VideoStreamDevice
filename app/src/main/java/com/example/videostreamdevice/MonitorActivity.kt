@@ -168,6 +168,7 @@ class MonitorActivity : AppCompatActivity() {
             onLost = { name -> found.remove(name); renderFound() },
         )
         pairListener.start()
+        pairAt = 0L // порт сменился — код тоже
         // Если до сворачивания были подключены — подключаемся снова.
         host?.let { if (client == null) startClient(it) }
         main.post(ticker)

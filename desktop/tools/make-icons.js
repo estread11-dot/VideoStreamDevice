@@ -204,7 +204,8 @@ function svg() {
 
 /** Android: телефон сам вырезает из поля 108 × 108 круг или квадрат, поэтому фон и рисунок лежат отдельно. */
 function android() {
-  const v = vector(LARGE, 54, 0.345);
+  const scale = 0.325; // рисунок целиком помещается в круг, который телефон оставит видимым
+  const v = vector(LARGE, 54, scale);
   const file = (body, ns = '') => ['<?xml version="1.0" encoding="utf-8"?>', '<!-- Нарисовано программой desktop/tools/make-icons.js -->',
     `<vector xmlns:android="http://schemas.android.com/apk/res/android"${ns}`,
     '    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">', ...body, '</vector>', ''].join('\n');
@@ -218,7 +219,7 @@ function android() {
   return {
     'drawable/ic_launcher_background.xml': file([
       `    <path ${whole}>`, ...gradient('fillColor', 'android:startX="0" android:startY="18" android:endX="0" android:endY="90"', evenly(TILE)), '    </path>',
-      `    <path ${whole}>`, ...gradient('fillColor', `android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="${num(LARGE.glow * 0.345)}"`, GLOW), '    </path>'], aapt),
+      `    <path ${whole}>`, ...gradient('fillColor', `android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="${num(LARGE.glow * scale)}"`, GLOW), '    </path>'], aapt),
     'drawable/ic_launcher_foreground.xml': file([
       ...v.petals.flatMap((b) => [`    <path android:pathData="${b.d}" android:strokeWidth="${v.round}" android:strokeLineJoin="round">`,
         ...gradient('fillColor', line(b), evenly(b.colors)), ...gradient('strokeColor', line(b), evenly(b.colors)), '    </path>']),

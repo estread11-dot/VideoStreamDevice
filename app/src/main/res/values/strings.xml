@@ -23,7 +23,7 @@
     <string name="cancel">Отмена</string>
     <string name="pair_title">По QR-коду</string>
     <string name="pair_code">QR-код для подключения телефона</string>
-    <string name="pair_hint">На экране камеры телефона нажмите QR и наведите телефон на этот код. Вводить адрес и разрешать подключение не понадобится.</string>
+    <string name="pair_hint">На экране камеры телефона нажмите QR и наведите телефон на этот код. Вводить адрес и разрешать подключение не понадобится. Нет кнопки QR — обновите приложение на телефоне.</string>
     <string name="dim">Притушить экран</string>
     <string name="dim_hint">Коснитесь экрана, чтобы вернуть изображение</string>
     <string name="recording_on_pc">Идёт запись на компьютер</string>
