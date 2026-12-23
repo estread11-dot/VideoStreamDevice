@@ -54,5 +54,28 @@ jobs:
         run: npm test
         working-directory: desktop
         timeout-minutes: 10
-      - name: Программа запуска
-        run: powershell -ExecutionPolicy Bypass -File installer\build.ps1 -SkipSetup
+      - name: Установщик
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+          powershell -ExecutionPolicy Bypass -File installer\build.ps1
+      - name: Установка, ярлыки, запуск и удаление
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'monitor'
+          $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          function Invoke-Setup($file, $list) { $p = Start-Process $file $list -Wait -PassThru; if ($p.ExitCode) { throw "$file завершился с кодом $($p.ExitCode)" } }
+          Invoke-Setup (Get-Item dist\CameraMonitor-Setup-*.exe).FullName ($silent + '/TASKS=desktopicon' + "/DIR=$dir")
+          $links = 'Desktop', 'Programs' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'Монитор камеры.lnk' }
+          foreach ($link in $links) {
+            $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+            $icon = ($s.IconLocation -split ',')[0]
+            if ($s.TargetPath -ne "$dir\CameraMonitor.exe" -or -not (Test-Path $icon)) { throw "Ярлык $link: программа $($s.TargetPath), значок $icon" }
+            "$link — значок $icon"
+          }
+          Start-Process "$dir\CameraMonitor.exe" '--server-only' -Wait
+          $ping = Invoke-RestMethod http://127.0.0.1:8770/api/ping
+          "Программа отвечает: $($ping | ConvertTo-Json -Compress)"
+          Invoke-Setup "$dir\unins000.exe" $silent
+          Start-Sleep 3
+          foreach ($path in $links + "$dir\CameraMonitor.exe") { if (Test-Path $path) { throw "После удаления осталось: $path" } }
