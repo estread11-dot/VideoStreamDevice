@@ -65,6 +65,7 @@ const TIMES = {
   tailQuietMarked: 5000,
   tailTotal: 60000,
   disk: 10000,        // как часто смотрим свободное место во время записи
+  revive: 60000,      // после ошибки запускаемся снова, только если проработали не меньше этого
   silence: undefined, // телефон молчит — связь потеряна (обычный срок — в lib/phone.js)
   ...JSON.parse(process.env.VSD_TEST_TIMES || '{}'),
 };
@@ -1123,8 +1124,8 @@ async function recoverAll(ff) {
 }
 
 /**
- * Непредвиденная ошибка. Сервер после неё ненадёжен, но идущую запись сначала сохраняем; завершимся потом —
- * с ярлыка программа запустится заново и расскажет, что произошло.
+ * Непредвиденная ошибка. Сервер после неё ненадёжен, но идущую запись сначала сохраняем; завершимся потом, а программа
+ * запуска сразу поднимет новый — открытое окно подключится к нему само и расскажет, что произошло.
  */
 let failing = false;
 async function onFatalError(e) {
@@ -1136,6 +1137,13 @@ async function onFatalError(e) {
     await pcStop('crash');
     await allFinished();
   } finally {
+    // Ошибка могла случиться и сразу после запуска: тогда заново не запускаемся — получилось бы по кругу.
+    if (clients.size && process.env.VSD_LAUNCHER && clock() > TIMES.revive) {
+      try {
+        const env = { ...process.env, VSD_PORT: String(HTTP_PORT) };
+        spawn(process.env.VSD_LAUNCHER, ['--server-only'], { detached: true, stdio: 'ignore', env }).on('error', () => {}).unref();
+      } catch (e2) { log('restart', e2.message); }
+    }
     process.exit(1);
   }
 }
