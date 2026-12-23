@@ -6,10 +6,12 @@
     android:layout_height="match_parent"
     android:background="@android:color/black">
 
+    <!-- Без подсветки выбранного элемента: когда к планшету подключена клавиатура, она высветляла бы всю картинку. -->
     <com.example.videostreamdevice.StreamView
         android:id="@+id/streamView"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="match_parent"
+        android:defaultFocusHighlightEnabled="false" />
 
     <View
         android:id="@+id/recFrame"

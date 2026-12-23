@@ -241,7 +241,8 @@ h1 { font: 600 27px/1.25 "Segoe UI Variable Display", "Segoe UI", sans-serif; le
   user-select: text; pointer-events: auto; }
 .message > span { flex: 1 1 200px; overflow-wrap: anywhere; }
 .message.error { border-left-color: var(--warn); }
-.message.report > span { flex-basis: 100%; }
+/* Есть кнопка «Показать в папке» — кнопки строкой ниже текста. */
+.message.report > span, #toast:has(#toastShow:not([hidden])) > span { flex-basis: 100%; }
 .message small { margin-right: auto; color: var(--dim); }
 #messagesHome #messages { width: auto; max-height: none; margin: 18px 0 0; align-items: stretch; }
 #messagesHome #reports { align-items: stretch; }
@@ -301,9 +302,10 @@ body.ov-open #side { display: none; }
 /* ---------------- Во весь экран: только картинка, панель появляется при движении мыши ---------------- */
 body.fs { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 body.fs #keys { display: none; }
-/* Верхней строки нет, но предупреждение «телефон садится» видно и здесь. */
-body.fs #top { position: fixed; left: 16px; top: 16px; padding: 0; visibility: hidden; }
-body.fs .chip.low { visibility: visible; background: var(--panel); }
+/* Верхней строки нет, но предупреждение «телефон садится» видно и здесь — в левом углу. */
+body.fs #top { position: fixed; left: 16px; top: 16px; padding: 0; background: none; border: 0; }
+body.fs #top > :not(#phoneInfo), body.fs .chip:not(.low) { display: none; }
+body.fs .chip { background: var(--panel); }
 body.fs #stage { grid-area: 1 / 1; background: #000; }
 body.fs #view { inset: 0; width: 100%; height: 100%; }
 body.fs #picFrame { display: none; }

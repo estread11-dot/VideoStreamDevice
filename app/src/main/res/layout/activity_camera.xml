@@ -269,6 +269,7 @@
         android:background="@android:color/black"
         android:clickable="true"
         android:contentDescription="@string/dim_hint"
+        android:defaultFocusHighlightEnabled="false"
         android:focusable="true"
         android:visibility="gone">
 
