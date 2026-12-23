@@ -107,7 +107,7 @@ describe('завершение без окон', { concurrency: true }, () => {
     assert.ok(await srv.ping()); // программа запуска спрашивает, работает ли сервер, и открывает окно
     await sleep(2000);           // Windows открывает его не мгновенно
     const again = await srv.window();
-    assert.equal(again.last('hello').version, '1.4.0');
+    assert.equal(again.last('hello').version, '1.5.0');
     again.ws.close();
     assert.equal(await srv.exited, 0, 'без окон сервер завершается');
   });

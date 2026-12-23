@@ -3,7 +3,7 @@
 ; Устанавливается без прав администратора (для текущего пользователя); можно выбрать «для всех».
 
 #ifndef AppVersion
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.5.0"
 #endif
 #ifndef Stage
   #define Stage "..\build\installer"

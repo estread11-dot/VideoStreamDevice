@@ -23,9 +23,12 @@ import kotlin.math.min
  * в своём темпе: медленный зритель получает меньше кадров и не задерживает остальных.
  *
  * Зритель, который потерял связь и подключился заново, сменяет своё старое «зависшее»
- * подключение: у одного устройства (адреса) — одно подключение. Посторонняя программа, которая
+ * подключение: у одного устройства — одно подключение. Посторонняя программа, которая
  * просто открыла порт, зрителем не становится и никому не мешает: сначала нужно прислать
  * сообщение нашего протокола (планшет и компьютер сразу присылают MSG_PING).
+ *
+ * Незнакомое устройство сначала — гость: ему ничего не показывают и команд от него не выполняют, пока человек
+ * не разрешит подключение ([Listener.onGuestAsks], [allowGuest], [denyGuest]).
  *
  * Звук и сжатое видео для записи получает только тот, кто её попросил (см. [startRecording]). Если он
  * потерял связь, они копятся в [RecordingQueue] до его возвращения.
@@ -36,6 +39,8 @@ import kotlin.math.min
 class StreamServer(
     private val listener: Listener,
     private val port: Int = Protocol.PORT,
+    /** Кому можно смотреть; null — всем. */
+    private val access: ViewerAccess? = null,
     /** Часы (мс); в тестах — свои. */
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
@@ -57,7 +62,14 @@ class StreamServer(
         fun onOverlayGet(value: Long, fresh: Boolean)
         /** От зрителя пришли настройки, логотип или шрифт (MSG_OVERLAY_*_SET). */
         fun onOverlayUpload(type: Int, data: ByteArray)
+        /** Подключается незнакомое устройство: решает человек, ответ — [allowGuest] или [denyGuest]. */
+        fun onGuestAsks(guest: Guest)
+        /** Гость отключился, не дождавшись ответа. */
+        fun onGuestGone(id: Int)
     }
+
+    /** @param name пусто — программа старой версии, своего названия она не сообщает */
+    class Guest(val id: Int, val address: String, val name: String)
 
     /** Сведения о зрителе для экрана телефона. */
     class Viewer(val id: Int, val address: String, val framesShown: Int, val latencyMs: Int)
@@ -75,6 +87,8 @@ class StreamServer(
     private val sessionLock = Any()
     /** Подключённые зрители, от старых к новым. Список не меняется, а заменяется целиком (под [sessionLock]). */
     @Volatile private var sessions: List<ClientSession> = emptyList()
+    /** Подключились, но пока не допущены (под [sessionLock]). */
+    private var guests: List<ClientSession> = emptyList()
     /** Кому идут звук и сжатое видео записи на компьютер. */
     @Volatile private var recorder: ClientSession? = null
     private val recording = RecordingQueue()
@@ -97,7 +111,7 @@ class StreamServer(
             acceptor = null
             recorder = null
             recording.clear()
-            sessions.also { sessions = emptyList() }
+            (sessions + guests).also { sessions = emptyList(); guests = emptyList() }
         }
         for (s in old) s.close()
     }
@@ -188,6 +202,64 @@ class StreamServer(
         for (s in sessions) if (viewer == 0 || s.id == viewer) s.offerControl(Protocol.MSG_NOTICE, text.toByteArray(Charsets.UTF_8))
     }
 
+    /** Человек разрешил подключение: устройство запоминается и сразу становится зрителем. */
+    fun allowGuest(id: Int) {
+        synchronized(sessionLock) {
+            val s = guests.firstOrNull { it.id == id } ?: return
+            access?.allow(s.deviceId, s.address, s.name, System.currentTimeMillis())
+            admit(s)
+        }
+    }
+
+    /** Человек отказал. Связь не рвём: иначе устройство подключалось бы снова и снова. */
+    fun denyGuest(id: Int) {
+        synchronized(sessionLock) {
+            val s = guests.firstOrNull { it.id == id } ?: return
+            access?.deny(s.deviceId, s.address)
+            s.refuse()
+        }
+    }
+
+    /** Под [sessionLock]: гость становится зрителем. */
+    private fun admit(s: ClientSession) {
+        guests = guests.filter { it !== s }
+        adopt(s)
+        s.wake()
+    }
+
+    /** Под [sessionLock]: кто это, теперь известно (или ясно, что программа старой версии и не представится). */
+    private fun decide(s: ClientSession) {
+        val a = access ?: return
+        when {
+            s.allowed -> if (s.deviceId.isNotEmpty()) a.introduce(s.deviceId, s.address, s.name)
+            guests.none { it === s } -> Unit
+            a.knows(s.deviceId) -> admit(s)
+            a.isDenied(s.deviceId, s.address) -> s.refuse()
+            s.ask() -> listener.onGuestAsks(Guest(s.id, s.address, s.name))
+        }
+    }
+
+    /** Под [sessionLock]: устройство допущено — оно становится зрителем и сменяет своё прежнее подключение. */
+    private fun adopt(s: ClientSession) {
+        s.allowed = true
+        // Если зрителей слишком много, уходит самый давний, но не ведущий запись.
+        val out = sessions.filter { it.sameDevice(s) }.toMutableList()
+        val stay = (sessions - out.toSet()).toMutableList()
+        while (stay.size >= MAX_VIEWERS) {
+            val extra = stay.firstOrNull { it !== recorder } ?: stay.first()
+            stay.remove(extra)
+            out.add(extra)
+        }
+        sessions = stay + s
+        for (o in out) {
+            forgetRecorder(o)
+            o.close()
+            listener.onViewerGone(o.id)
+        }
+        info?.let { s.offerControl(Protocol.MSG_INFO, it) }
+        listener.onViewerConnected(s.id, s.address)
+    }
+
     /** Кто-то из зрителей попросил присылать надписи. */
     val overlayWanted: Boolean get() = sessions.any { it.overlayWanted }
     /** У кого-то из зрителей открыта панель надписей. */
@@ -260,7 +332,7 @@ class StreamServer(
                     if (type !in Protocol.VIEWER_TYPES) throw IOException("неизвестное сообщение $type")
                     socket.soTimeout = Protocol.READ_TIMEOUT_MS
                     val s = ClientSession(nextId.getAndIncrement(), socket, input)
-                    adopted = adopt(s)
+                    adopted = enter(s)
                     if (adopted) s.start(type, value)
                 } catch (e: Exception) {
                     Log.i(TAG, "not a viewer: ${e.message}")
@@ -271,25 +343,21 @@ class StreamServer(
             }
         }
 
-        private fun adopt(s: ClientSession): Boolean {
+        /** Знакомый (по адресу) входит сразу, остальные — сначала гости. */
+        private fun enter(s: ClientSession): Boolean {
             synchronized(sessionLock) {
                 if (closed) return false
-                // Старое подключение того же устройства; а если зрителей слишком много — самое давнее, но не ведущее запись.
-                val out = sessions.filter { it.address == s.address }.toMutableList()
-                val stay = (sessions - out.toSet()).toMutableList()
-                while (stay.size >= MAX_VIEWERS) {
-                    val extra = stay.firstOrNull { it !== recorder } ?: stay.first()
-                    stay.remove(extra)
-                    out.add(extra)
+                if (access == null || !access.askNew || access.knowsAddress(s.address)) {
+                    adopt(s)
+                    return true
                 }
-                sessions = stay + s
+                // Гость с того же адреса, скорее всего, подключился заново; а слишком много гостей не бывает.
+                val out = guests.filter { it.address == s.address }.ifEmpty { guests.take((guests.size - MAX_GUESTS + 1).coerceAtLeast(0)) }
+                guests = guests - out.toSet() + s
                 for (o in out) {
-                    forgetRecorder(o)
                     o.close()
-                    listener.onViewerGone(o.id)
+                    listener.onGuestGone(o.id)
                 }
-                info?.let { s.offerControl(Protocol.MSG_INFO, it) }
-                listener.onViewerConnected(s.id, s.address)
             }
             return true
         }
@@ -331,6 +399,46 @@ class StreamServer(
         private var lastSentFlags = -1
         private var lastFrameAt = 0L
 
+        // Кто это (меняется под sessionLock).
+        /** Номер устройства из MSG_HELLO; пусто — ещё не представилось или программа старой версии. */
+        @Volatile var deviceId = ""
+            private set
+        @Volatile var name = ""
+            private set
+        @Volatile var allowed = false
+        /** Что видит гость: просьба представиться, затем — что телефон спрашивает человека или что тот отказал. */
+        @Volatile private var guestFlags = Protocol.FLAG_HELLO or Protocol.FLAG_GUEST
+        private val since = clock()
+        private val undecided: Boolean get() = !allowed && guestFlags and (Protocol.FLAG_ASKING or Protocol.FLAG_DENIED) == 0
+
+        /** Что зрителю можно знать о телефоне. */
+        private val visibleFlags: Int get() = when {
+            !allowed -> guestFlags
+            access != null -> flags or Protocol.FLAG_HELLO
+            else -> flags
+        }
+
+        fun sameDevice(o: ClientSession) =
+            if (deviceId.isNotEmpty() && o.deviceId.isNotEmpty()) deviceId == o.deviceId else address == o.address
+
+        /** @return true — об этом госте ещё не спрашивали */
+        fun ask(): Boolean {
+            if (!undecided) return false
+            guestFlags = guestFlags or Protocol.FLAG_ASKING
+            tell("Разрешите подключение на телефоне: на его экране появился вопрос.")
+            return true
+        }
+
+        fun refuse() {
+            guestFlags = Protocol.FLAG_HELLO or Protocol.FLAG_GUEST or Protocol.FLAG_DENIED
+            tell("На телефоне отклонили это подключение.")
+        }
+
+        /** Новая программа покажет своё пояснение по флагам, старой его нужно прислать. */
+        private fun tell(text: String) {
+            if (deviceId.isEmpty()) offerControl(Protocol.MSG_NOTICE, text.toByteArray(Charsets.UTF_8)) else wake()
+        }
+
         /** @param firstType, firstValue первое сообщение зрителя — оно уже прочитано. */
         fun start(firstType: Int, firstValue: Long) {
             thread(name = "vsd-writer", isDaemon = true) { writerLoop() }
@@ -365,6 +473,7 @@ class StreamServer(
         private fun writerLoop() {
             try {
                 while (isAlive) {
+                    if (undecided && clock() - since > HELLO_WAIT_MS) synchronized(sessionLock) { decide(this) }
                     var jpeg: ByteArray? = null
                     var rotation = 0
                     var captureMs = 0L
@@ -373,7 +482,7 @@ class StreamServer(
                     synchronized(lock) {
                         val frameReady = pendingJpeg != null && inFlight.get() < Protocol.MAX_IN_FLIGHT
                         if (!recording.hasDataFor(this) && control.isEmpty() && !frameReady &&
-                            flags == lastSentFlags && isAlive) {
+                            visibleFlags == lastSentFlags && isAlive) {
                             lock.wait(250)
                         }
                     }
@@ -398,7 +507,7 @@ class StreamServer(
                     if (busy && audio == null && ctl == null && jpeg == null) video = recording.pollVideo(this)
                     if (!isAlive) break
                     val now = clock()
-                    val f = flags
+                    val f = visibleFlags
                     val vid = video
                     val frame = jpeg
                     val ctlData = ctl
@@ -418,7 +527,7 @@ class StreamServer(
                             // Нет кадров (камера запускается / зритель не успевает) или изменилось
                             // состояние — сообщаем его, чтобы зритель знал, что связь жива.
                             Protocol.writeMessage(out, Protocol.MSG_STATUS, 0, f, now,
-                                recordingMs, lastLatencyMs, null)
+                                if (allowed) recordingMs else 0, lastLatencyMs, null)
                         else -> continue
                     }
                     lastSentAt = now
@@ -445,6 +554,21 @@ class StreamServer(
         }
 
         private fun handle(type: Int, value: Long) {
+            if (type == Protocol.MSG_HELLO) {
+                if (value < 0 || value > Protocol.MAX_HELLO) throw IOException("Слишком длинное представление: $value")
+                val hello = ViewerAccess.parseHello(String(readData(value.toInt()), Charsets.UTF_8))
+                if (hello != null && deviceId.isEmpty()) synchronized(sessionLock) {
+                    deviceId = hello.first
+                    name = hello.second
+                    decide(this)
+                }
+                return
+            }
+            if (!allowed) {
+                // Гость может только напоминать, что он на связи. Данные от него не принимаем вовсе.
+                if (type in DATA_TYPES) throw IOException("Данные от гостя: $type")
+                return
+            }
             when (type) {
                 Protocol.MSG_ACK -> {
                     if (inFlight.decrementAndGet() < 0) inFlight.set(0)
@@ -496,6 +620,11 @@ class StreamServer(
         private fun closeAndNotify() {
             if (!close()) return
             synchronized(sessionLock) {
+                if (guests.any { it === this }) {
+                    guests = guests.filter { it !== this }
+                    listener.onGuestGone(id)
+                    return
+                }
                 if (sessions.none { it === this }) return // уже сменён новым подключением или сервер остановлен
                 sessions = sessions.filter { it !== this }
                 forgetRecorder(this)
@@ -509,6 +638,10 @@ class StreamServer(
         /** Планшет, компьютер и пара запасных. */
         const val MAX_VIEWERS = 4
         private const val MAX_WAITING = 16
+        private const val MAX_GUESTS = 8
+        /** Столько ждём, что гость представится; потом считаем его программу старой. */
+        private const val HELLO_WAIT_MS = 1500L
+        private val DATA_TYPES = setOf(Protocol.MSG_OVERLAY_SET, Protocol.MSG_OVERLAY_LOGO_SET, Protocol.MSG_OVERLAY_FONT_SET)
         private val OVERLAY_TYPES = setOf(Protocol.MSG_OVERLAY, Protocol.MSG_OVERLAY_LOGO, Protocol.MSG_OVERLAY_FONT)
         /** Столько ждём от нового подключения первого сообщения. */
         private const val HELLO_TIMEOUT_MS = 3000

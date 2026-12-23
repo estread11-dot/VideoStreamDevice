@@ -30,6 +30,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnCamera.setOnClickListener { startActivity(Intent(this, CameraActivity::class.java)) }
         binding.btnMonitor.setOnClickListener { startActivity(Intent(this, MonitorActivity::class.java)) }
         binding.btnOverlay.setOnClickListener { startActivity(Intent(this, OverlaySettingsActivity::class.java)) }
+        binding.btnMonitors.setOnClickListener { MonitorsDialog.show(this) }
         // Приложение само в интернет не ходит: страница открывается в браузере, только по нажатию.
         binding.btnUpdates.setOnClickListener {
             try {

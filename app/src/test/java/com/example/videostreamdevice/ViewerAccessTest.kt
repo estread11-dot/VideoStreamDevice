@@ -1,0 +1,62 @@
+package com.example.videostreamdevice
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ViewerAccessTest {
+    private var saved = ""
+    private var ask = true
+    private fun access() = ViewerAccess(saved, ask) { monitors, askNew -> saved = monitors; ask = askNew }
+    private val a = "aaaaaaaa-1111"
+    private val b = "bbbbbbbb-2222"
+
+    @Test fun survivesRestart() {
+        access().apply { allow(a, "192.168.1.5", "Xiaomi Redmi Pad Pro", 1000); allow("", "192.168.1.7", "", 2000); askNew = false }
+        val again = access()
+        assertFalse(again.askNew)
+        assertTrue(again.knows(a))
+        assertFalse(again.knows(b))
+        assertFalse(again.knows(""))
+        assertTrue(again.knowsAddress("192.168.1.7"))
+        assertFalse("адрес новой программы ничего не значит", again.knowsAddress("192.168.1.5"))
+        assertEquals(listOf(ViewerAccess.Monitor("", "192.168.1.7", "", 2000), ViewerAccess.Monitor(a, "192.168.1.5", "Xiaomi Redmi Pad Pro", 1000)), again.monitors)
+    }
+
+    @Test fun allowingAgainDoesNotDuplicate() {
+        val x = access()
+        x.allow(a, "192.168.1.5", "Планшет", 1); x.allow(a, "192.168.1.9", "Планшет", 2)
+        x.allow("", "192.168.1.7", "", 3); x.allow("", "192.168.1.7", "", 4)
+        assertEquals(listOf("192.168.1.7", "192.168.1.9"), x.monitors.map { it.address })
+        x.forget(x.monitors[1])
+        assertFalse(access().knows(a))
+        repeat(50) { x.allow("device-number-$it", "192.168.1.$it", "", 10L + it) }
+        assertEquals(30, x.monitors.size)
+        assertTrue(x.knows("device-number-49"))
+    }
+
+    @Test fun refusalIsNotSaved() {
+        val x = access()
+        x.deny(a, "192.168.1.5")
+        assertTrue(x.isDenied(a, "192.168.1.6"))
+        assertTrue(x.isDenied(b, "192.168.1.5"))
+        assertFalse(x.isDenied(b, "192.168.1.6"))
+        assertFalse(access().isDenied(a, "192.168.1.5"))
+        x.allow(a, "192.168.1.5", "", 1) // передумали
+        assertFalse(x.isDenied(a, "192.168.1.5"))
+        x.deny("", "192.168.1.8")
+        assertFalse("у старых программ номера нет", x.isDenied("", "192.168.1.9"))
+        x.forgetDenials()
+        assertFalse(x.isDenied("", "192.168.1.8"))
+    }
+
+    @Test fun introductionFromTheNetworkIsNotTrusted() {
+        assertEquals(a to "Компьютер", ViewerAccess.parseHello("$a\nКомпьютер\nлишнее"))
+        assertEquals(a to "", ViewerAccess.parseHello(a))
+        assertEquals(60, ViewerAccess.parseHello("$a\n" + "я".repeat(5000))!!.second.length)
+        assertEquals(a to "Планшет", ViewerAccess.parseHello("$a\nПлан\u0000\u200Bшет\t"))
+        for (bad in listOf("", "\nимя", "короткий", "номер с пробелом", "x".repeat(65), "../../etc/passwd")) assertNull(bad, ViewerAccess.parseHello(bad))
+    }
+}

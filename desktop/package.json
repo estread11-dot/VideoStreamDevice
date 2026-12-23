@@ -1,6 +1,6 @@
 {
   "name": "video-stream-monitor",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "Монитор камеры для Windows: изображение с телефона (VideoStreamDevice) на компьютере",
   "main": "server.js",

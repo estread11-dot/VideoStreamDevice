@@ -325,7 +325,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             main.post { updateFlags() }
         }, "vsd-codecs").apply { isDaemon = true }.start()
         fallbackExecutor = Executors.newSingleThreadExecutor()
-        server = StreamServer(this)
+        access = ViewerAccess.of(this)
+        server = StreamServer(this, access = access)
         nsd = NsdHelper(this)
         chimes = ChimePlayer(this)
         wifi = WifiKeeper(this)
@@ -436,6 +437,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         displayManager.unregisterDisplayListener(displayListener)
         nsd.unregister()
         server.stop()
+        guestPrompt.clear()
+        access.forgetDenials() // откроют камеру снова — снова и спросим
         viewersText = ""
         wifi.release()
         if (main.hasCallbacks(hideMessageLater)) hideMessage() // иначе убрать его потом будет некому
@@ -2276,7 +2279,26 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         binding.txtMessage.visibility = View.GONE
     }
 
+    // ---------------- Новые мониторы ----------------
+
+    private lateinit var access: ViewerAccess
+    private val guestPrompt = GuestPrompt(this, onShow = { setDimmed(false) }) { guest, allow ->
+        if (allow) server.allowGuest(guest.id)
+        else {
+            server.denyGuest(guest.id)
+            showMessage("Подключение отклонено. Чтобы телефон спросил снова, закройте камеру и откройте её ещё раз.", hideAfterMs = 10_000)
+        }
+    }
+
     // ---------------- StreamServer.Listener (фоновые потоки) ----------------
+
+    override fun onGuestAsks(guest: StreamServer.Guest) {
+        main.post { guestPrompt.ask(guest) }
+    }
+
+    override fun onGuestGone(id: Int) {
+        main.post { guestPrompt.gone(id) }
+    }
 
     override fun onViewerConnected(viewer: Int, address: String) {
         main.post { viewersAt = 0 } // строка «Зритель» обновится сразу

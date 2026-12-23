@@ -442,6 +442,7 @@ function render() {
   let notice = '';
   if (active && st.serverOk) {
     if (st.link === 'connecting') notice = `Подключение к ${st.host}…`;
+    else if (st.link === 'approval') notice = st.detail;
     else if (st.link === 'reconnecting') notice = lostText();
     else if (!st.hasFrame || st.lastFrameAt < st.connectedAt) notice = 'Подключено. Ожидание изображения с камеры…';
     else if (stale) notice = `Изображение не обновляется ${Math.floor((now - st.lastFrameAt) / 1000)} с…`;
@@ -550,6 +551,7 @@ function render() {
       if ((status.flags & F.FALLBACK) !== 0) parts.push('резервный режим камеры');
     }
   } else if (st.link === 'connecting') parts.push(`○ Подключение: ${st.host}`);
+  else if (st.link === 'approval') parts.push(`○ Ждёт разрешения на телефоне: ${st.host}`);
   else if (st.link === 'reconnecting') parts.push(`○ Переподключение: ${st.host}`);
   ui.statusText.textContent = parts.join('  •  ');
   renderPhoneInfo();

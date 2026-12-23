@@ -14,10 +14,11 @@ const MAGIC = 0x56534431;
 const FL = {
   RECORDING: 1, AUDIO: 2, TORCH: 8, HAS_FLASH: 16, REMOTE: 128, PC_RECORDING: 256, PC_STARTING: 512, CAMERA_READY: 1024,
   H264: 2048, PC_VIDEO: 4096, HEVC: 8192, OVERLAY: 16384, SAVING: 32768, PC_RESUME: 65536,
+  HELLO: 262144, GUEST: 524288, ASKING: 1048576, DENIED: 2097152,
 };
 const MSG = {
   FRAME: 1, STATUS: 2, AUDIO: 4, VIDEO: 5, INFO: 9, ACK: 10, PING: 11, TORCH: 12, PHONE_RECORD: 13, PC_RECORD: 14,
-  OVERLAY_GET: 15, ZOOM: 19, PC_RESUME: 20, NOTICE: 30,
+  OVERLAY_GET: 15, ZOOM: 19, PC_RESUME: 20, HELLO: 21, NOTICE: 30,
 };
 const VIDEO = { KEY: 1, CONFIG: 2, HEVC: 4, END: 8 };
 const RATE = 48000;
@@ -149,6 +150,9 @@ class FakePhone {
     this.lag = 0;            // команды доходят с опозданием, мс
     this.lose = 0;           // столько следующих кадров «потеряется в пути», после чего связь оборвётся
     this.info = null;
+    this.known = null;       // Set номеров: телефон 0.9+ пускает только их, об остальных спрашивает (allow, deny)
+    this.guest = 0;          // чего ждёт нынешний гость (FL.GUEST и другие); 0 — допущен
+    this.hello = null;       // как компьютер представился: { id, name }
     this.commands = [];
     this.requests = [];      // разобранные MSG_PC_RECORD
     this.captured = [];      // время всех снятых кадров текущей записи, мкс
@@ -181,8 +185,14 @@ class FakePhone {
   /** Прошло столько времени: телефон, который снимает, наснимает за него кадры и звук. */
   skip(ms) { this._capture(); this.skipped += ms * 1000; this._capture(); }
 
+  /** Ответы человека на вопрос «Подключить новый монитор?» */
+  allow() { this.known.add(this.hello.id); this.guest = 0; }
+
+  deny() { this.guest = FL.GUEST | FL.DENIED; }
+
   get flags() {
-    let f = this.baseFlags;
+    if (this.guest) return FL.HELLO | this.guest;
+    let f = this.baseFlags | (this.known ? FL.HELLO : 0);
     if (this.state === 'active') f |= FL.PC_RECORDING;
     if (this.state === 'starting') f |= FL.PC_STARTING;
     if (this.state !== 'idle' && !this.jpeg) f |= FL.PC_VIDEO;
@@ -208,6 +218,7 @@ class FakePhone {
     this.sock = s;
     this.greeted = this.kind === 'old';
     this.receivedUs = null;  // что у него уже есть, компьютер пока не сообщил
+    this.guest = this.known ? FL.GUEST : 0;
     this.sentFlags = -1;
     this.wire = Buffer.alloc(0);
     if (this.info) this.control.push([MSG.INFO, Buffer.from(JSON.stringify(this.info))]);
@@ -217,7 +228,16 @@ class FakePhone {
       while (buf.length >= 12) {
         const type = buf.readInt32BE(0);
         const value = Number(buf.readBigInt64BE(4));
+        if (type === MSG.HELLO) {
+          if (buf.length < 12 + value) return;
+          const [id, name] = buf.toString('utf8', 12, 12 + value).split('\n');
+          buf = buf.subarray(12 + value);
+          this.hello = { id, name };
+          if (this.known) this.guest = this.known.has(id) ? 0 : FL.GUEST | FL.ASKING;
+          continue;
+        }
         buf = buf.subarray(12);
+        if (this.guest) { this.greeted = true; continue; } // команд гостя телефон не выполняет
         if (this.sock !== s || s === this.muted) continue;
         this.greeted = true;
         if (this.lag) setTimeout(() => this._command(type, value), this.lag);
@@ -397,6 +417,7 @@ class FakePhone {
 
   /** Начинает следующее сообщение — самое важное из ожидающих. @return есть ли что передавать */
   _next() {
+    if (this.guest) return (this.flags !== this.sentFlags || performance.now() - this.sentAt > 1000) && this._write(MSG.STATUS);
     if (this.owner && this.audioQ.length) {
       const a = this.audioQ.shift();
       this.sentAudio.push(a);

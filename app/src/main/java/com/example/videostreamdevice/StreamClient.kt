@@ -28,9 +28,16 @@ import kotlin.concurrent.thread
  *  - decoder: декодирует JPEG и отдаёт Bitmap на экран, затем подтверждает кадр (ACK);
  *  - pinger: раз в секунду сообщает телефону, что планшет жив.
  */
-class StreamClient(private val host: String, private val port: Int, private val cb: Callback) {
+class StreamClient(
+    private val host: String,
+    private val port: Int,
+    /** Кто мы — для телефона: постоянный номер и название, две строки (см. Protocol.MSG_HELLO). */
+    private val hello: String,
+    private val cb: Callback,
+) {
 
-    enum class State { CONNECTING, CONNECTED, RECONNECTING, STOPPED }
+    /** WAITING — связь есть, но на телефоне ещё не разрешили подключение (или отказали). */
+    enum class State { CONNECTING, WAITING, CONNECTED, RECONNECTING, STOPPED }
 
     data class Status(val flags: Int, val recordingMs: Long, val rttMs: Int)
 
@@ -143,14 +150,15 @@ class StreamClient(private val host: String, private val port: Int, private val 
         var slot: Pending? = null
         val aliveFlag = java.util.concurrent.atomic.AtomicBoolean(true)
 
-        fun send(type: Int, value: Long) {
+        fun send(type: Int, value: Long, data: ByteArray? = null) {
             synchronized(outLock) {
                 out.writeInt(type)
                 out.writeLong(value)
+                if (data != null) out.write(data)
                 out.flush()
             }
         }
-        sessionSend = ::send
+        sessionSend = { type, value -> send(type, value) }
 
         val pinger = thread(name = "vsd-ping", isDaemon = true) {
             try {
@@ -189,6 +197,9 @@ class StreamClient(private val host: String, private val port: Int, private val 
         }
 
         var announced = false
+        var introduced = false
+        var connected = false
+        var guestSaid = ""
         try {
             while (running && aliveFlag.get()) {
                 val h = try {
@@ -205,6 +216,25 @@ class StreamClient(private val host: String, private val port: Int, private val 
                     announced = true
                     attempt = 0
                     foreign = false
+                }
+                if (!introduced && h.flags and Protocol.FLAG_HELLO != 0) {
+                    introduced = true
+                    val data = hello.toByteArray(Charsets.UTF_8)
+                    send(Protocol.MSG_HELLO, data.size.toLong(), data)
+                }
+                if (h.flags and Protocol.FLAG_GUEST != 0) {
+                    val text = when {
+                        h.flags and Protocol.FLAG_DENIED != 0 -> "На телефоне отклонили подключение этого устройства.\n" +
+                            "Чтобы телефон спросил снова, закройте на нём камеру и откройте её ещё раз."
+                        h.flags and Protocol.FLAG_ASKING != 0 -> "Разрешите подключение на телефоне: на его экране появился вопрос."
+                        else -> continue // телефон ещё узнаёт, кто мы
+                    }
+                    if (text != guestSaid) cb.onState(State.WAITING, text)
+                    guestSaid = text
+                    continue
+                }
+                if (!connected) {
+                    connected = true
                     wasConnected = true
                     cb.onState(State.CONNECTED, "Подключено к $host")
                 }

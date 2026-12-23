@@ -11,8 +11,8 @@ android {
         // Android 10 и новее (телефон-камера и планшет-монитор).
         minSdk = 29
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.8"
+        versionCode = 9
+        versionName = "0.9"
     }
 
     buildTypes {

@@ -38,6 +38,8 @@ class StreamServerTest {
         override fun onVideoOverflow() { events += "overflow" }
         override fun onOverlayGet(value: Long, fresh: Boolean) { events += "get $value $fresh" }
         override fun onOverlayUpload(type: Int, data: ByteArray) { events += "upload $type ${data.size}" }
+        override fun onGuestAsks(guest: StreamServer.Guest) { events += "ask ${guest.id} ${guest.address} '${guest.name}'" }
+        override fun onGuestGone(id: Int) { events += "left $id" }
     }
 
     private val log = Log()
@@ -47,6 +49,7 @@ class StreamServerTest {
 
     @After fun cleanUp() {
         server.stop()
+        careful.stop()
         sockets.forEach { it.close() }
     }
 
@@ -114,6 +117,152 @@ class StreamServerTest {
         waitUntil("зритель 127.0.0.$host") { log.events.drop(before).any { it.startsWith("+") && it.endsWith("127.0.0.$host") } }
         val id = log.events.last { it.startsWith("+") && it.endsWith("127.0.0.$host") }.substring(1).substringBefore(' ').toInt()
         return c to id
+    }
+
+    // ---------------- Новые мониторы ----------------
+
+    private val access = ViewerAccess("", askNew = true) { _, _ -> }
+    private val careful = StreamServer(log, port, access) { System.nanoTime() / 1_000_000 }.also { it.flags = Protocol.FLAG_REMOTE }
+    private val guestBits = Protocol.FLAG_GUEST or Protocol.FLAG_ASKING or Protocol.FLAG_DENIED
+    private val id1 = "11111111-aaaa"
+    private val id2 = "22222222-bbbb"
+
+    /** Устройство с номером [id] (пусто — программа старой версии) подключилось и, если надо, представилось. */
+    private fun device(host: Int, id: String, name: String = "Планшет"): Client {
+        val c = Client(host)
+        val h = c.waitFor(Protocol.MSG_STATUS).first
+        if (id.isNotEmpty()) {
+            assertTrue("телефон просит представиться", h.flags and Protocol.FLAG_HELLO != 0)
+            val data = "$id\n$name".toByteArray()
+            c.send(Protocol.MSG_HELLO, data.size.toLong(), data)
+        }
+        return c
+    }
+
+    /** Ждёт состояния, в котором из «гостевых» флагов выставлены ровно [bits]. */
+    private fun Client.awaitGuest(bits: Int): Protocol.Header {
+        while (true) next().first.let { if (it.flags and guestBits == bits) return it }
+    }
+
+    private fun asked(): Int {
+        waitUntil("вопрос") { log.events.any { it.startsWith("ask ") } }
+        return log.events.last { it.startsWith("ask ") }.split(' ')[1].toInt()
+    }
+
+    @Test fun newDeviceSeesNothingUntilAllowed() {
+        careful.start()
+        careful.recordingMs = 77_000
+        val c = device(2, id1, "Планшет\tс\u202Eхитрым\nименем")
+        val h = c.awaitGuest(Protocol.FLAG_GUEST or Protocol.FLAG_ASKING)
+        assertEquals("о телефоне гость ничего не знает", 0, h.flags and Protocol.FLAG_REMOTE)
+        assertEquals(0L, h.recordingMs)
+        assertEquals("ask ${asked()} 127.0.0.2 'Планшетсхитрым'", log.events.last())
+        // Команды гостя не выполняются, картинки у него нет.
+        c.send(Protocol.MSG_TORCH, 1); c.send(Protocol.MSG_PHONE_RECORD, 1); c.send(Protocol.MSG_PC_RECORD, 1); c.send(Protocol.MSG_OVERLAY_GET, 1)
+        assertFalse(careful.wantsFrame())
+        assertFalse(careful.hasClient)
+        careful.offerFrame(ByteArray(10), 0, 1)
+        careful.notice(0, "секрет")
+        Thread.sleep(300)
+        assertEquals(1, log.events.size)
+        careful.allowGuest(asked())
+        val open = c.awaitGuest(0)
+        assertTrue(open.flags and Protocol.FLAG_REMOTE != 0)
+        assertEquals(1, careful.viewers().size)
+        c.send(Protocol.MSG_TORCH, 1)
+        waitUntil("команда") { log.events.any { it.startsWith("cmd ") } }
+        careful.offerFrame(ByteArray(10), 0, 1)
+        c.waitFor(Protocol.MSG_FRAME)
+        careful.stop()
+    }
+
+    @Test fun allowedDeviceIsRemembered() {
+        careful.start()
+        val c = device(2, id1)
+        careful.allowGuest(asked())
+        c.awaitGuest(0)
+        c.socket.close()
+        waitUntil("ушёл") { log.events.last().startsWith("-") }
+        // Тот же планшет с другим адресом — без вопросов; другой с прежним адресом — спрашиваем.
+        device(5, id1).awaitGuest(0)
+        assertEquals(1, log.events.count { it.startsWith("ask ") })
+        device(2, id2).awaitGuest(Protocol.FLAG_GUEST or Protocol.FLAG_ASKING)
+        assertEquals(2, log.events.count { it.startsWith("ask ") })
+        assertEquals(1, careful.viewers().size)
+        careful.stop()
+    }
+
+    @Test fun refusalLastsWhileTheCameraIsOpen() {
+        careful.start()
+        val c = device(2, id1)
+        careful.denyGuest(asked())
+        c.awaitGuest(Protocol.FLAG_GUEST or Protocol.FLAG_DENIED)
+        c.socket.close()
+        waitUntil("ушёл") { log.events.last().startsWith("left") }
+        // Подключился снова, даже назвавшись иначе, — больше не спрашиваем.
+        device(2, id1).awaitGuest(Protocol.FLAG_GUEST or Protocol.FLAG_DENIED)
+        device(2, id2).awaitGuest(Protocol.FLAG_GUEST or Protocol.FLAG_DENIED)
+        assertEquals(1, log.events.count { it.startsWith("ask ") })
+        careful.stop()
+        access.forgetDenials()
+        careful.start()
+        device(2, id1).awaitGuest(Protocol.FLAG_GUEST or Protocol.FLAG_ASKING)
+        careful.stop()
+    }
+
+    @Test fun oldProgramIsRecognisedByItsAddress() {
+        careful.start()
+        val c = device(2, "") // не представляется
+        val (h, text) = c.waitFor(Protocol.MSG_NOTICE)
+        assertTrue(h.flags and Protocol.FLAG_ASKING != 0)
+        assertTrue(String(text).startsWith("Разрешите подключение на телефоне"))
+        assertEquals("ask ${asked()} 127.0.0.2 ''", log.events.last())
+        careful.allowGuest(asked())
+        c.awaitGuest(0)
+        c.socket.close()
+        waitUntil("ушёл") { log.events.last().startsWith("-") }
+        val again = Client(2)
+        assertEquals("знакомый адрес входит сразу", 0, again.next().first.flags and guestBits)
+        // Программу обновили: теперь её узнают по номеру, а адрес сам по себе больше ничего не значит.
+        val data = "$id1\nКомпьютер".toByteArray()
+        again.send(Protocol.MSG_HELLO, data.size.toLong(), data)
+        waitUntil("номер записан") { access.knows(id1) }
+        assertFalse(access.knowsAddress("127.0.0.2"))
+        assertEquals("Компьютер", access.monitors.single().name)
+        careful.stop()
+    }
+
+    @Test fun questionCanBeSwitchedOff() {
+        access.askNew = false
+        careful.start()
+        device(2, id1).awaitGuest(0)
+        assertTrue("без разрешения никого не запоминаем", access.monitors.isEmpty())
+        careful.stop()
+    }
+
+    @Test fun guestWhoLeftIsNotAskedAbout() {
+        careful.start()
+        val c = device(2, id1)
+        val guest = asked()
+        c.socket.close()
+        waitUntil("ушёл") { log.events.last() == "left $guest" }
+        careful.allowGuest(guest) // ответили, когда он уже ушёл
+        assertFalse(careful.hasClient)
+        assertTrue(access.monitors.isEmpty())
+        careful.stop()
+    }
+
+    /** Кабель выдернули: тот же компьютер (по номеру) сменяет своё старое подключение, хотя адрес другой. */
+    @Test fun sameDeviceReplacesItselfEvenWithAnotherAddress() {
+        access.allow(id1, "127.0.0.2", "Компьютер", 1)
+        careful.start()
+        val cable = device(2, id1)
+        cable.awaitGuest(0)
+        val wifi = device(4, id1)
+        wifi.awaitGuest(0)
+        assertTrue(cable.isClosed())
+        assertEquals(1, careful.viewers().size)
+        careful.stop()
     }
 
     @Test fun tabletAndComputerWatchTogether() {

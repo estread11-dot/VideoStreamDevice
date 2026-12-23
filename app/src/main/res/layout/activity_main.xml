@@ -67,6 +67,15 @@
             android:gravity="center"
             android:text="@string/overlay_hint" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMonitors"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:text="@string/monitors"
+            android:textSize="16sp" />
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

@@ -28,6 +28,7 @@ const MSG_OVERLAY_LOGO_SET = 17; // новый логотип (файл карт
 const MSG_OVERLAY_FONT_SET = 18; // свой шрифт (int длина имени, имя, файл; пусто — удалить)
 const MSG_ZOOM = 19;             // увеличение × 100
 const MSG_PC_RESUME = 20;        // время последнего полученного кадра записи (мкс; -1 — ни одного не было)
+const MSG_HELLO = 21;     // кто мы: длина, затем две строки — постоянный номер и название (только если телефон выставил FLAG_HELLO)
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const MAX_PAYLOAD = 8 * 1024 * 1024;
 /** Телефон подаёт голос хотя бы раз в секунду; дольше этого молчит — связь потеряна. */
@@ -55,6 +56,11 @@ const FLAG_OVERLAY = 16384;  // телефон понимает MSG_OVERLAY_* (�
 const FLAG_SAVING = 32768;   // телефон дописывает свой файл (FLAG_RECORDING пока тоже стоит)
 const FLAG_PC_RESUME = 65536; // телефон 0.8+: при обрыве связи продолжает снимать и потом досылает (MSG_PC_RESUME)
 
+const FLAG_HELLO = 262144;   // телефон 0.9+ ждёт, что мы представимся (MSG_HELLO)
+const FLAG_GUEST = 524288;   // нас ещё не допустили: ни картинки, ни команд
+const FLAG_ASKING = 1048576; // …на экране телефона появился вопрос
+const FLAG_DENIED = 2097152; // …на телефоне ответили «Отклонить»
+
 const VIDEO_KEY = 1;
 const VIDEO_CONFIG = 2;
 const VIDEO_HEVC = 4;
@@ -62,7 +68,8 @@ const VIDEO_END = 8;    // запись закончена, всё снятое 
 
 /**
  * События:
- *  'state'  ({state, detail, host})  state: idle | connecting | connected | reconnecting
+ *  'state'  ({state, detail, host, closed})  state: idle | connecting | approval | connected | reconnecting;
+ *                                        approval — связь есть, но на телефоне подключение ещё не разрешили
  *  'status' ({flags, recordingMs, rttMs, msg})  состояние приходит с каждым сообщением; msg — его вид (MSG_*)
  *  'frame'  ({rotation, jpeg, captureMs})   captureMs — время съёмки по часам телефона
  *  'audio'  ({rate, captureUs, pcm})        PCM 16 бит моно; captureUs — время первого отсчёта
@@ -76,9 +83,11 @@ const VIDEO_END = 8;    // запись закончена, всё снятое 
  *  'overlayFont' ({name, data})          свой шрифт (data пустой — нет шрифта или он слишком большой)
  */
 class PhoneLink extends EventEmitter {
-  constructor({ silenceMs = SILENCE_MS } = {}) {
+  /** @param hello кто мы, для телефона: постоянный номер и название, две строки */
+  constructor({ silenceMs = SILENCE_MS, hello = '' } = {}) {
     super();
     this.silenceMs = silenceMs;
+    this.hello = hello;
     this.host = null;
     this.port = PORT;
     this.running = false;
@@ -144,6 +153,15 @@ class PhoneLink extends EventEmitter {
     this.emit('state', { state, detail, host: this.host, closed: this.cameraClosed });
   }
 
+  /** Телефон ответил, но пока не допускает: незнакомый компьютер должен разрешить человек. */
+  _waiting(flags) {
+    if (!(flags & (FLAG_ASKING | FLAG_DENIED))) return; // ещё узнаёт, кто мы
+    const detail = flags & FLAG_DENIED
+      ? 'На телефоне отклонили подключение этого компьютера. Чтобы телефон спросил снова, закройте на нём камеру и откройте её ещё раз.'
+      : 'Разрешите подключение на телефоне: на его экране появился вопрос.';
+    if (this.state !== 'approval' || this.detail !== detail) this._setState('approval', detail);
+  }
+
   /** Почему сейчас нет связи и что делать. */
   _trouble() {
     const again = `(попытка ${this.attempt})…`;
@@ -165,6 +183,8 @@ class PhoneLink extends EventEmitter {
     this.socket = s;
     let buf = Buffer.alloc(0);
     let announced = false;
+    let introduced = false;
+    let admitted = false;
     let pingTimer = null;
     const connectTimer = setTimeout(() => s.destroy(new Error('connect timeout')), CONNECT_TIMEOUT_MS);
 
@@ -219,8 +239,21 @@ class PhoneLink extends EventEmitter {
         if (!announced) {
           announced = true;
           this.attempt = 0; // счётчик попыток сбрасываем, только когда телефон действительно ответил
-          this.wasConnected = true;
           this.refusals = 0;
+        }
+        if (!introduced && (flags & FLAG_HELLO) && this.hello) {
+          introduced = true;
+          const body = Buffer.from(this.hello, 'utf8');
+          send(MSG_HELLO, BigInt(body.length), body);
+        }
+        if (flags & FLAG_GUEST) {
+          this._waiting(flags);
+          if (this.socket !== s) return;
+          continue;
+        }
+        if (!admitted) {
+          admitted = true;
+          this.wasConnected = true;
           this.send = send;
           this._setState('connected', `Подключено к ${host}`);
         }
@@ -293,7 +326,7 @@ module.exports = {
   PhoneLink, PORT, MAGIC, HEADER_LEN,
   MSG_FRAME, MSG_STATUS, MSG_AUDIO, MSG_VIDEO, MSG_ACK, MSG_PING, MSG_TORCH, MSG_PHONE_RECORD, MSG_PC_RECORD,
   MSG_OVERLAY, MSG_OVERLAY_LOGO, MSG_OVERLAY_FONT, MSG_OVERLAY_GET, MSG_OVERLAY_SET, MSG_OVERLAY_LOGO_SET,
-  MSG_OVERLAY_FONT_SET, MSG_INFO, MSG_NOTICE, MSG_ZOOM, MSG_PC_RESUME, MAX_UPLOAD, FLAG_OVERLAY, FLAG_SAVING, FLAG_PC_RESUME,
+  MSG_OVERLAY_FONT_SET, MSG_INFO, MSG_NOTICE, MSG_ZOOM, MSG_PC_RESUME, MSG_HELLO, MAX_UPLOAD, FLAG_OVERLAY, FLAG_SAVING, FLAG_PC_RESUME,
   FLAG_RECORDING, FLAG_AUDIO, FLAG_FALLBACK, FLAG_TORCH, FLAG_HAS_FLASH, FLAG_RECORDING_STARTING,
   FLAG_ORIENTATION_MISMATCH, FLAG_REMOTE, FLAG_PC_RECORDING, FLAG_PC_STARTING, FLAG_CAMERA_READY,
   FLAG_H264, FLAG_PC_VIDEO, FLAG_HEVC, VIDEO_KEY, VIDEO_CONFIG, VIDEO_HEVC, VIDEO_END,

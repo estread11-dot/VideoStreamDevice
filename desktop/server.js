@@ -11,6 +11,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { randomUUID } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const { acceptUpgrade } = require('./lib/ws');
 const phone = require('./lib/phone');
@@ -20,7 +21,7 @@ const ticker = require('./lib/ticker');
 const system = require('./lib/system');
 
 const { PhoneLink, PORT: PHONE_PORT } = phone;
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const RELEASES_URL = 'https://github.com/estread11-dot/VideoStreamDevice/releases';
 
 function argValue(name, def) {
@@ -163,7 +164,12 @@ function checkHevcPlayback() {
 
 // ---------------- Телефон и поиск ----------------
 
-const link = new PhoneLink({ silenceMs: TIMES.silence });
+// По этому номеру телефон узнаёт компьютер, которому уже разрешили подключаться. Придумываем его один раз.
+if (!/^[\w-]{8,64}$/.test(config.monitorId || '')) {
+  config.monitorId = randomUUID();
+  saveConfig(config);
+}
+const link = new PhoneLink({ silenceMs: TIMES.silence, hello: `${config.monitorId}\nКомпьютер ${os.hostname()}` });
 const discovery = new Discovery();
 let lastStatus = null;
 let phoneInfo = null; // последние сведения о телефоне: заряд, место, увеличение (приложение 0.8+)

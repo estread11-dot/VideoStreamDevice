@@ -32,6 +32,7 @@ import androidx.core.view.updateLayoutParams
 import androidx.core.widget.doAfterTextChanged
 import com.example.videostreamdevice.databinding.ActivityMonitorBinding
 import com.google.android.material.button.MaterialButton
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
@@ -144,7 +145,7 @@ class MonitorActivity : AppCompatActivity() {
             }
         })
 
-        binding.txtTabletInfo.text = "Это устройство: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"
+        binding.txtTabletInfo.text = "Это устройство: ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}"
         updateUi()
     }
 
@@ -219,7 +220,7 @@ class MonitorActivity : AppCompatActivity() {
         newest.set(null)
         binding.streamView.clear()
         val gen = ++clientGen // колбэки от старых клиентов игнорируются
-        val c = StreamClient(h, Protocol.PORT, object : StreamClient.Callback {
+        val c = StreamClient(h, Protocol.PORT, hello(), object : StreamClient.Callback {
             override fun onState(state: StreamClient.State, detail: String) {
                 main.post { if (gen == clientGen) onClientState(state, detail) }
             }
@@ -241,6 +242,12 @@ class MonitorActivity : AppCompatActivity() {
         setFullscreen(true)
         binding.overlay.isVisible = true
         updateUi()
+    }
+
+    /** Как это устройство представляется телефону: номер придумываем один раз, название — то же, что внизу экрана подключения. */
+    private fun hello(): String {
+        val id = prefs.getString(KEY_ID, null) ?: UUID.randomUUID().toString().also { prefs.edit { putString(KEY_ID, it) } }
+        return "$id\n${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
     }
 
     private var clientGen = 0
@@ -412,7 +419,7 @@ class MonitorActivity : AppCompatActivity() {
         val starting = flags and Protocol.FLAG_RECORDING_STARTING != 0
         // Связь пропала во время записи: сама запись от связи не зависит, но подтвердить это сейчас нечем.
         // (Если экран камеры на телефоне закрыли или запись уже сохранялась, продолжаться она не может.)
-        val unsure = st == null && client?.cameraClosed != true
+        val unsure = st == null && client?.cameraClosed != true && state != StreamClient.State.WAITING
         val lostRecording = unsure && flagsBeforeLoss and (Protocol.FLAG_RECORDING or Protocol.FLAG_SAVING) == Protocol.FLAG_RECORDING
         val lostPcRecording = unsure && flagsBeforeLoss and (Protocol.FLAG_PC_RECORDING or Protocol.FLAG_PC_WAITING) != 0
         val lost = lostRecording || lostPcRecording
@@ -441,6 +448,7 @@ class MonitorActivity : AppCompatActivity() {
         binding.txtLost.isVisible = state != StreamClient.State.CONNECTED || !hasFrame || stale
         binding.txtLost.text = when {
             state == StreamClient.State.CONNECTING -> "Подключение к $host…"
+            state == StreamClient.State.WAITING -> stateDetail
             state == StreamClient.State.RECONNECTING ->
                 stateDetail + (if (lostRecording) "\nЗапись от связи не зависит: пока на телефоне открыт экран камеры, она идёт." else "") +
                     (if (hasFrame) "\nНа экране последний полученный кадр." else "")
@@ -482,6 +490,7 @@ class MonitorActivity : AppCompatActivity() {
         sb.append(when (state) {
             StreamClient.State.CONNECTED -> "● Связь: $host"
             StreamClient.State.CONNECTING -> "○ Подключение: $host"
+            StreamClient.State.WAITING -> "○ Ждёт разрешения на телефоне: $host"
             StreamClient.State.RECONNECTING -> "○ Переподключение: $host"
             StreamClient.State.STOPPED -> "Отключено"
         })
@@ -526,6 +535,7 @@ class MonitorActivity : AppCompatActivity() {
     companion object {
         private const val KEY_HOST = "host"
         private const val KEY_MIRROR = "mirror"
+        private const val KEY_ID = "id"
         private const val STATE_HOST = "host"
         private const val NOTICE_MS = 12_000L
         private val HOST = Regex("[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
