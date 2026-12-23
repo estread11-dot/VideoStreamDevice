@@ -27,6 +27,8 @@ if (-not (Test-Server)) {
         Show-Error "Не найден Node.js.`nУстановите его с nodejs.org (версия 18 или новее) и запустите ярлык снова."
         exit 1
     }
+    # Где папка «Видео» (её могли перенести), сервер сам узнавал бы долго.
+    $env:VSD_VIDEOS_DIR = [Environment]::GetFolderPath('MyVideos')
     Start-Process -FilePath $node.Source `
         -ArgumentList @("`"$Root\server.js`"", '--exit-when-idle') `
         -WorkingDirectory $Root -WindowStyle Hidden

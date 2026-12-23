@@ -11,6 +11,7 @@ const os = require('node:os');
 const { spawn, execFile } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 
+const fsp = fs.promises;
 const VIDEO_EXT = ['.mp4', '.mov', '.m4v', '.mkv', '.ts', '.mts', '.webm', '.avi', '.3gp'];
 /** Звук, который можно положить в MP4 без перекодирования. */
 const MP4_AUDIO = new Set(['aac', 'mp3', 'ac3', 'eac3', 'alac', 'opus', 'flac']);
@@ -80,18 +81,59 @@ let encodersCache = null;
 async function encoders(ffmpegPath) {
   if (encodersCache && encodersCache.path === ffmpegPath) return encodersCache.list;
   const r = await runCapture(ffmpegPath, ['-hide_banner', '-encoders'], 15000);
+  // Неудачный ответ не запоминаем: иначе до перезапуска все видео сжимались бы старым кодеком MPEG-4.
+  if (r.err || !r.stdout.includes('Encoders:')) throw new Error('FFmpeg не ответил. Попробуйте ещё раз.');
   encodersCache = { path: ffmpegPath, list: r.stdout };
   return r.stdout;
 }
 
-/** Свободное имя «<имя> (бегущая строка).mp4», «… (бегущая строка 2).mp4» и т. д. */
-function outputPath(src, ext, fallbackDir) {
+/**
+ * Можно ли создавать файлы в папке. Права папки Windows показывает только настоящая попытка
+ * (fs.access их не проверяет), поэтому создаём и сразу удаляем пустой файл.
+ */
+async function canWrite(dir) {
+  const probe = path.join(dir, `vsd-${process.pid}-${Date.now()}.tmp`);
+  try {
+    await (await fsp.open(probe, 'wx')).close();
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < 3; i++) {
+    try { await fsp.unlink(probe); return true; } catch { /* новый файл мог на миг открыть антивирус */ }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false; // создать файл можно, а удалить нельзя — готовое видео там не переименовать
+}
+
+/**
+ * Действие с файлом, который ненадолго могли занять антивирус или синхронизация с облаком: повторяем его около 5 с,
+ * пока оно ещё нужно. @return null — получилось, иначе ошибка
+ */
+async function patiently(action, needed = () => true) {
+  for (let i = 0; ; i++) {
+    let error;
+    try { await action(); return null; } catch (e) { error = e; }
+    await new Promise((r) => setTimeout(r, 250));
+    if (i === 20 || !needed()) return error;
+  }
+}
+
+/**
+ * Свободное имя «<имя> (бегущая строка).mp4», «… (бегущая строка 2).mp4» и т. д. — рядом с исходным файлом,
+ * а если туда записывать нельзя — в папке fallbackDir.
+ */
+async function outputPath(src, ext, fallbackDir) {
   let dir = path.dirname(src);
-  try { fs.accessSync(dir, fs.constants.W_OK); } catch { dir = fallbackDir; }
+  if (!await canWrite(dir)) {
+    dir = fallbackDir;
+    await fsp.mkdir(dir, { recursive: true }).catch(() => {});
+    if (!await canWrite(dir)) throw new Error(`Некуда сохранить результат: нельзя записывать ни в папку видео, ни в папку «${dir}».`);
+  }
+  const taken = (p) => fsp.access(p).then(() => true, () => false);
   const base = path.basename(src, path.extname(src));
   for (let i = 1; i < 1000; i++) {
     const p = path.join(dir, `${base} (${SUFFIX}${i > 1 ? ' ' + i : ''})${ext}`);
-    if (!fs.existsSync(p) && !fs.existsSync(p + '.part')) return p;
+    if (!await taken(p) && !await taken(p + '.part')) return p;
   }
   return path.join(dir, `${base} (${SUFFIX} ${Date.now()})${ext}`);
 }
@@ -138,8 +180,16 @@ function filterGraph(layout, tm) {
       `:y=${Math.round(layout.textTop)}:enable='between(t,${num(c.from)},${num(c.to)})'[${out}]`);
     cur = out;
   });
-  parts.push(`[${cur}]format=yuv420p[vout]`);
+  // Кодировщики принимают только чётный размер: у кадра 641×361 отрезаем лишний столбец и строку.
+  parts.push(`[${cur}]crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,format=yuv420p[vout]`);
   return parts.join(';');
+}
+
+/** Почему FFmpeg не обработал видео (errTail — его последние сообщения, dir — папка результата). */
+function failureText(errTail, code, dir) {
+  if (/no space left/i.test(errTail)) return `Не хватает места на диске для нового видео (папка «${dir}»). Освободите место и попробуйте ещё раз.`;
+  const last = errTail.trim().split(/\r?\n/).filter(Boolean).pop() || `код ${code}`;
+  return `FFmpeg не смог обработать видео: ${last}`;
 }
 
 /**
@@ -163,15 +213,17 @@ class TickerJob extends EventEmitter {
     this.timing = timing(layout, passes, info.duration, when, at);
   }
 
+  /** Запустить обработку. Ошибка — готовое сообщение для пользователя. */
   async start() {
     const { info, ff } = this;
     const srcExt = path.extname(info.file).toLowerCase();
     const mkv = srcExt === '.mkv' || srcExt === '.webm';
     const ext = mkv ? '.mkv' : '.mp4';
-    this.output = outputPath(info.file, ext, this.fallbackDir);
+    this.output = await outputPath(info.file, ext, this.fallbackDir);
     this.part = this.output + '.part';
 
     const enc = await encoders(ff.path);
+    if (this.cancelled) { this.emit('cancelled'); return; } // отменили раньше, чем запустился FFmpeg
     const has = (name) => new RegExp(`\\s${name}\\s`).test(enc);
     const w = this.info.width, h = this.info.height;
     let video;
@@ -196,7 +248,12 @@ class TickerJob extends EventEmitter {
       ...(mkv ? ['-f', 'matroska'] : ['-movflags', '+faststart', '-f', 'mp4']),
       this.part];
     this.log('ticker ffmpeg', JSON.stringify(args.slice(0, -1)));
-    const p = spawn(ff.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let p;
+    try {
+      p = spawn(ff.path, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      throw new Error(`Не удалось запустить FFmpeg: ${e.message}`);
+    }
     this.proc = p;
     try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* не важно */ }
     let errTail = '';
@@ -217,25 +274,24 @@ class TickerJob extends EventEmitter {
     p.on('error', (e) => { errTail += e.message; });
     p.on('close', (code) => {
       this.proc = null;
-      if (this.cancelled) {
-        fs.rm(this.part, { force: true }, () => {});
-        this.emit('cancelled');
-        return;
-      }
-      if (code === 0) {
-        try {
-          fs.renameSync(this.part, this.output);
-          this.emit('done', this.output);
-          return;
-        } catch (e) {
-          errTail += e.message;
-        }
-      }
-      fs.rm(this.part, { force: true }, () => {});
-      this.log('ticker ffmpeg failed', code, errTail);
-      const last = errTail.trim().split(/\r?\n/).filter(Boolean).pop() || `код ${code}`;
-      this.emit('error', `FFmpeg не смог обработать видео: ${last}`);
+      this.finish(code, errTail);
     });
+  }
+
+  /** FFmpeg завершился: готовый файл назвать своим именем, недописанный или ненужный — убрать. */
+  async finish(code, errTail) {
+    let fault = '';
+    if (!this.cancelled && code === 0) {
+      const e = await patiently(() => fsp.rename(this.part, this.output), () => !this.cancelled);
+      if (!e) { this.emit('done', this.output); return; }
+      this.log('ticker rename failed', e.message);
+      fault = `Видео обработано, но сохранить его не удалось (${e.code}). Возможно, файл занят другой программой, например антивирусом. Попробуйте ещё раз.`;
+    } else if (!this.cancelled) {
+      this.log('ticker ffmpeg failed', code, errTail);
+      fault = failureText(errTail, code, path.dirname(this.output));
+    }
+    patiently(() => fsp.rm(this.part, { force: true }));
+    if (this.cancelled) this.emit('cancelled'); else this.emit('error', fault);
   }
 
   cancel() {
@@ -276,21 +332,49 @@ function pickFile(initialDir) {
   });
 }
 
-/** Последние видео в папке (самые новые первыми). */
-function recentVideos(dir, limit) {
-  try {
-    return fs.readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isFile() && VIDEO_EXT.includes(path.extname(e.name).toLowerCase()))
-      .map((e) => {
-        const file = path.join(dir, e.name);
-        return { file, mtime: fs.statSync(file).mtimeMs };
-      })
-      .sort((a, b) => b.mtime - a.mtime)
-      .slice(0, limit)
-      .map((x) => x.file);
-  } catch {
-    return [];
-  }
+const ANSWER_MS = 1000;
+const SILENCE = Symbol('диск не ответил');
+/** Диски и сетевые папки (корни путей), которые сейчас не отвечают. */
+const silentDrives = new Set();
+
+/**
+ * Обратиться к диску, но ждать не дольше секунды: сетевой диск выключенного компьютера отвечает через десятки
+ * секунд. Каждое такое обращение всё это время занимает один из четырёх потоков Node.js для файлов, поэтому,
+ * пока диск молчит, новых к нему не делаем. onAwake вызывается, если диск всё-таки ответил позже (например,
+ * внешний диск раскручивался после простоя). @return ответ или null (файла нет, диск не отвечает).
+ */
+async function askDisk(file, request, onAwake) {
+  const root = path.parse(file).root.toLowerCase();
+  if (silentDrives.has(root)) return null;
+  let timer;
+  const silence = new Promise((resolve) => { timer = setTimeout(resolve, ANSWER_MS, SILENCE); });
+  const answer = request().catch(() => null);
+  const res = await Promise.race([answer, silence]);
+  clearTimeout(timer);
+  if (res !== SILENCE) return res;
+  silentDrives.add(root);
+  answer.then((late) => { silentDrives.delete(root); if (late && onAwake) onAwake(); });
+  return null;
 }
 
-module.exports = { probe, timing, filterGraph, TickerJob, pngSize, pickFile, recentVideos, outputPath, VIDEO_EXT };
+/**
+ * Видео для быстрого выбора, самые новые первыми: из папки записей и выбранные раньше (chosen).
+ * Файлы, до которых сейчас не добраться, пропускаются. disk — чем читать диск (в тестах — подделка).
+ */
+async function recentVideos(dir, chosen, limit, onAwake, disk = fsp) {
+  const files = new Map(); // путь без учёта регистра -> путь
+  const add = (f) => { if (!files.has(f.toLowerCase())) files.set(f.toLowerCase(), f); };
+  chosen.filter((f) => typeof f === 'string').forEach(add);
+  for (const e of await askDisk(dir, () => disk.readdir(dir, { withFileTypes: true }), onAwake) || []) {
+    // «….recording.mkv» — запись, которая ещё идёт или прервалась: такой файл не дописан.
+    if (e.isFile() && VIDEO_EXT.includes(path.extname(e.name).toLowerCase()) && !/\.recording\.mkv$/i.test(e.name)) add(path.join(dir, e.name));
+  }
+  const found = [];
+  for (const file of files.values()) {
+    const st = await askDisk(file, () => disk.stat(file), onAwake);
+    if (st) found.push({ file, mtime: st.mtimeMs });
+  }
+  return found.sort((a, b) => b.mtime - a.mtime).slice(0, limit).map((x) => x.file);
+}
+
+module.exports = { probe, timing, filterGraph, TickerJob, failureText, pngSize, pickFile, recentVideos, outputPath, VIDEO_EXT };

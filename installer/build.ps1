@@ -11,6 +11,8 @@ $Desktop = Join-Path $Root 'desktop'
 $Stage = Join-Path $Root 'build\installer'
 $Version = (Get-Content (Join-Path $Desktop 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
 Write-Host "Версия программы: $Version"
+$shown = [regex]::Match((Get-Content (Join-Path $Desktop 'server.js') -Raw -Encoding UTF8), "const VERSION = '([^']+)'").Groups[1].Value
+if ($shown -and $shown -ne $Version) { throw "Версии расходятся: в package.json — $Version, в server.js — $shown." }
 
 if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force (Join-Path $Stage 'app'), (Join-Path $Stage 'node') | Out-Null
@@ -31,11 +33,14 @@ if (Test-Path $lic) {
     throw "Нет файла $lic — лицензии Node.js (её нужно положить рядом с node.exe)."
 }
 
-# Программа запуска — встроенным в Windows компилятором C#.
+# Программа запуска — встроенным в Windows компилятором C#. Версия у неё та же, что у всей программы.
+$verFile = Join-Path $Root 'build\LauncherVersion.cs'
+'AssemblyVersion', 'AssemblyFileVersion' | ForEach-Object { "[assembly: System.Reflection.$_(`"$Version.0`")]" } |
+    Set-Content $verFile -Encoding UTF8
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /target:winexe /optimize+ /codepage:65001 /r:System.Windows.Forms.dll `
+& $csc /nologo /target:winexe /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll `
     "/win32icon:$(Join-Path $Desktop 'public\icon.ico')" "/out:$(Join-Path $Stage 'CameraMonitor.exe')" `
-    (Join-Path $PSScriptRoot 'Launcher.cs')
+    (Join-Path $PSScriptRoot 'Launcher.cs') $verFile
 if ($LASTEXITCODE) { throw 'Не собралась программа запуска (Launcher.cs).' }
 Write-Host "Файлы подготовлены: $Stage"
 if ($SkipSetup) { return }

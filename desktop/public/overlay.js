@@ -26,13 +26,20 @@ const overlayPanel = (() => {
   const WEIGHT_NAMES = [[150, 'тонкий'], [250, 'очень светлый'], [350, 'светлый'], [450, 'обычный'], [550, 'средний'],
     [650, 'полужирный'], [750, 'жирный'], [850, 'очень жирный'], [1000, 'сверхжирный']];
   const MAX_FILE = 25 * 1024 * 1024;
+  // Бегущая строка — не длиннее стольких коротких сторон кадра. На телефоне то же правило: строка в готовом видео
+  // должна выйти такой же, как в записанном сразу с ней.
+  const MAX_STRIP = 15;
 
   const ov = {
     open: false,
     info: { supported: false, live: false, state: null, logoRev: 0, font: null },
     s: null,              // настройки, которые сейчас в панели
     sendTimer: null,
-    editingUntil: 0,      // пока пользователь двигает ползунки, присланное телефоном не перебивает панель
+    editingUntil: 0,      // пока пользователь меняет настройки, присланное телефоном не перебивает его правки
+    edits: new Map(),     // сами правки: путь настройки -> значение
+    unanswered: 0,        // на сколько отправленных правок телефон ещё не ответил
+    takeTimer: null,
+    dragging: null,       // ползунок, который сейчас держат
     built: false,
     bindings: [],         // { el, update() } — обновить элемент по настройкам
     fontsKey: '',
@@ -47,6 +54,24 @@ const overlayPanel = (() => {
   const setPath = (o, p, v) => { const ks = p.split('.'); let x = o; for (const k of ks.slice(0, -1)) x = x[k]; x[ks[ks.length - 1]] = v; };
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const weightName = (w) => (WEIGHT_NAMES.find(([lim]) => w <= lim) || WEIGHT_NAMES[WEIGHT_NAMES.length - 1])[1];
+
+  /** Пределы ползунка насыщенности — в целых сотнях: у своего шрифта они бывают любыми (1…1000, 250…900). null — выбирать не из чего. */
+  function weightSteps(f) {
+    const lo = Math.max(100, Math.ceil(f.min / 100) * 100);
+    const hi = Math.floor(Math.min(f.max, 900) / 100) * 100;
+    return f.weights && hi > lo ? [lo, hi] : null;
+  }
+
+  /** Размер букв, при котором строка не шире limit точек. Текст не обрезаем: в конце обычно телефон или адрес сайта. */
+  function fitSize(wanted, limit, widthAt) {
+    let size = Math.max(8, wanted);
+    for (let i = 0; i < 4; i++) {
+      const w = widthAt(size);
+      if (w <= limit) break;
+      size = Math.max(8, Math.floor(size * limit / w));
+    }
+    return size;
+  }
 
   function h(tag, attrs, ...kids) {
     const e = document.createElement(tag);
@@ -114,19 +139,41 @@ const overlayPanel = (() => {
 
   // ---------------- Связь ----------------
 
-  function scheduleSend() {
+  function change(path, value) {
+    if (Date.now() > ov.editingUntil && !ov.unanswered) ov.edits.clear(); // прежние правки телефон уже принял
     ov.editingUntil = Date.now() + 1500;
-    clearTimeout(ov.sendTimer);
-    ov.sendTimer = setTimeout(() => {
-      ov.sendTimer = null;
-      send({ cmd: 'overlaySet', settings: ov.s });
-    }, 150);
+    ov.edits.set(path, value);
+    setPath(ov.s, path, value);
+    // Не ждём, пока ползунок остановится: картинка с телефона должна меняться, пока его двигают.
+    if (!ov.sendTimer) {
+      ov.sendTimer = setTimeout(() => {
+        ov.sendTimer = null;
+        ov.unanswered++;
+        send({ cmd: 'overlaySet', settings: ov.s });
+      }, 150);
+    }
+    update();
   }
 
-  function change(path, value) {
-    setPath(ov.s, path, value);
-    scheduleSend();
-    update();
+  /**
+   * Взять настройки, присланные телефоном. Пока пользователь меняет их сам, его правки остаются поверх присланного:
+   * телефон ещё отвечает на предыдущие. Когда правки закончились и телефон на них ответил, показываем то, что есть
+   * в телефоне. А если отправить их нельзя (идёт запись, связь пропала) — показываем это сразу.
+   */
+  function takePhoneSettings() {
+    const { state, live } = ov.info;
+    const until = ov.editingUntil + (ov.unanswered > 0 ? 5000 : 0);
+    const editing = !!state && live && !state.locked && (Date.now() <= until || !!ov.sendTimer);
+    clearTimeout(ov.takeTimer);
+    if (!editing) {
+      clearTimeout(ov.sendTimer);
+      ov.sendTimer = null;
+      ov.unanswered = 0;
+      ov.edits.clear();
+    }
+    ov.s = state ? JSON.parse(JSON.stringify(state.settings)) : null;
+    for (const [path, value] of ov.edits) setPath(ov.s, path, value);
+    if (editing) ov.takeTimer = setTimeout(() => { takePhoneSettings(); update(); }, Math.max(0, until - Date.now()) + 50);
   }
 
   async function upload(what, file, name) {
@@ -151,6 +198,14 @@ const overlayPanel = (() => {
   function bind(el, fn) { ov.bindings.push({ el, fn }); return el; }
   function showIf(el, cond) { return bind(el, () => { el.hidden = !cond(); }); }
 
+  // Поле, в котором пишут, и ползунок, который держат, присланное телефоном не трогает — пока правки разрешены.
+  const typing = (ta) => document.activeElement === ta && !el.fields.disabled;
+  const held = (input) => ov.dragging === input && !el.fields.disabled;
+  const grab = (e) => { ov.dragging = e.currentTarget; };
+  for (const ev of ['pointerup', 'pointercancel']) {
+    document.addEventListener(ev, () => { if (ov.dragging) { ov.dragging = null; update(); } }, true);
+  }
+
   function toggleRow(label, path, extra) {
     const input = h('input', { type: 'checkbox', onchange: () => change(path, input.checked) });
     bind(input, () => { input.checked = !!getPath(ov.s, path); });
@@ -166,19 +221,19 @@ const overlayPanel = (() => {
 
   function textArea(label, path, rows, placeholder) {
     const ta = h('textarea', { rows, maxlength: 300, placeholder, spellcheck: 'false',
-      oninput: () => change(path, ta.value) });
-    bind(ta, () => { if (document.activeElement !== ta) ta.value = getPath(ov.s, path) || ''; });
+      oninput: () => change(path, ta.value), onblur: () => update() });
+    bind(ta, () => { if (!typing(ta)) ta.value = getPath(ov.s, path) || ''; });
     return h('label', { class: 'ovField' }, h('span', { text: label }), ta);
   }
 
   /** Ползунок. k — множитель между настройкой и ползунком (непрозрачность 0…1 показывается в процентах). */
   function range(label, path, min, max, step, fmt, k = 1) {
     const out = h('b');
-    const input = h('input', { type: 'range', min, max, step,
+    const input = h('input', { type: 'range', min, max, step, onpointerdown: grab,
       oninput: () => { change(path, Number(input.value) / k); } });
     bind(input, () => {
       const v = Number(getPath(ov.s, path)) * k;
-      if (document.activeElement !== input) input.value = String(v);
+      if (!held(input)) input.value = String(v);
       out.textContent = fmt(Number(input.value));
     });
     return h('label', { class: 'ovField' }, h('span', {}, label + ': ', out), input);
@@ -226,14 +281,14 @@ const overlayPanel = (() => {
 
   function alphaRange(label, path) {
     const out = h('b');
-    const input = h('input', { type: 'range', min: 10, max: 100, step: 5,
+    const input = h('input', { type: 'range', min: 10, max: 100, step: 5, onpointerdown: grab,
       oninput: () => {
         const c = parseColor(getPath(ov.s, path));
         change(path, colorStr(Number(input.value) * 2.55, c.rgb));
       } });
     bind(input, () => {
       const v = Math.round(parseColor(getPath(ov.s, path)).a / 2.55);
-      if (document.activeElement !== input) input.value = String(v);
+      if (!held(input)) input.value = String(v);
       out.textContent = `${input.value} %`;
     });
     return h('label', { class: 'ovField' }, h('span', {}, label + ': ', out), input);
@@ -251,11 +306,10 @@ const overlayPanel = (() => {
             'aria-selected': String(getPath(ov.s, stylePath + '.font') === f.id),
             onclick: () => {
               list.hidden = true;
-              const st = getPath(ov.s, stylePath);
-              st.font = f.id;
-              st.weight = clamp(st.weight, f.min, f.max);
-              scheduleSend();
-              update();
+              const [lo, hi] = weightSteps(f) || [f.min, f.max];
+              const weight = clamp(getPath(ov.s, stylePath + '.weight'), lo, hi);
+              change(stylePath + '.font', f.id);
+              change(stylePath + '.weight', weight);
             } },
           h('span', { class: 'ovFontName', style: `font-family:${familyCss(f)};font-weight:${clamp(500, f.min, f.max)}`, text: `${f.name} — Пример` }),
           h('small', { text: f.note }));
@@ -276,22 +330,23 @@ const overlayPanel = (() => {
   function weightControl(stylePath) {
     const path = stylePath + '.weight';
     const out = h('b');
-    const input = h('input', { type: 'range', min: 100, max: 900, step: 100, oninput: () => change(path, Number(input.value)) });
+    const steps = () => weightSteps(fontById(getPath(ov.s, stylePath + '.font')));
+    const input = h('input', { type: 'range', min: 100, max: 900, step: 100, onpointerdown: grab,
+      oninput: () => change(path, Number(input.value)) });
     bind(input, () => {
       // Сначала пределы шрифта, потом значение — иначе браузер обрежет его по старым пределам.
-      const f = fontById(getPath(ov.s, stylePath + '.font'));
-      input.min = String(f.min);
-      input.max = String(f.max);
-      if (document.activeElement !== input) input.value = String(getPath(ov.s, path));
+      const lim = steps();
+      if (lim) [input.min, input.max] = lim.map(String);
+      if (!held(input)) input.value = String(getPath(ov.s, path));
       const v = Number(input.value);
       out.textContent = `${weightName(v)} (${v})`;
     });
     const smooth = h('label', { class: 'ovField' }, h('span', {}, 'Насыщенность: ', out), input);
-    showIf(smooth, () => { const f = fontById(getPath(ov.s, stylePath + '.font')); return f.weights && f.max > f.min; });
+    showIf(smooth, () => !!steps());
     const bold = h('input', { type: 'checkbox', onchange: () => change(stylePath + '.weight', bold.checked ? 700 : 400) });
     bind(bold, () => { bold.checked = getPath(ov.s, stylePath + '.weight') >= 600; });
     const boldRow = h('label', { class: 'toggle ovToggle' }, bold, h('span', { class: 'track' }, h('span', { class: 'thumb' })), 'Жирный');
-    showIf(boldRow, () => { const f = fontById(getPath(ov.s, stylePath + '.font')); return !(f.weights && f.max > f.min); });
+    showIf(boldRow, () => !steps());
     return [smooth, boldRow];
   }
 
@@ -445,34 +500,46 @@ const overlayPanel = (() => {
     el.tfProgress.value = t.progress || 0;
     el.tfShow.hidden = t.state !== 'done';
     el.tfMsg.textContent = t.message || '';
-    el.tfRecent.replaceChildren(...(t.recent || []).map((r) => h('button', { type: 'button', class: 'link ovRecentItem',
-      title: r.file, text: `${r.name}`, onclick: () => send({ cmd: 'tickerUse', file: r.file }) })));
+    // Кнопки заменяем, только когда изменился сам список: иначе щелчок, попавший на замену, пропал бы.
+    const list = JSON.stringify(t.recent || []);
+    if (el.tfRecent.dataset.list !== list) {
+      el.tfRecent.dataset.list = list;
+      el.tfRecent.replaceChildren(...(t.recent || []).map((r) => h('button', { type: 'button', class: 'link ovRecentItem',
+        title: r.file, text: `${r.name}`, onclick: () => send({ cmd: 'tickerUse', file: r.file }) })));
+    }
   }
 
-  /** Картинка текста бегущей строки — тем же шрифтом и оформлением, что и на телефоне. */
+  /**
+   * Картинка текста бегущей строки — тем же шрифтом и оформлением, что и на телефоне.
+   * @return { canvas, ts }: ts — размер букв; он меньше выбранного, если строка вышла бы слишком длинной.
+   */
   async function renderStrip(text, style, short) {
-    const ts = Math.max(8, style.size / 100 * short);
-    const font = cssFont(style, ts);
-    try { await document.fonts.load(font, text); } catch { /* запасной шрифт */ }
+    const wanted = style.size / 100 * short;
+    try { await document.fonts.load(cssFont(style, wanted), text); } catch { /* запасной шрифт */ }
     const c = document.createElement('canvas');
-    let g = c.getContext('2d');
-    g.font = font;
-    g.letterSpacing = `${style.spacing * ts}px`;
+    const g = c.getContext('2d', { willReadFrequently: true }); // рисует процессор: для видеокарты холст бывает слишком длинным
     const s = style.caps ? text.toUpperCase() : text;
-    const m = g.measureText(s);
-    const asc = m.fontBoundingBoxAscent || ts * 0.95;
-    const desc = m.fontBoundingBoxDescent || ts * 0.25;
-    const lineH = (asc + desc) * 1.05;
-    const outlinePx = style.outline ? style.outlineWidth / 100 * ts : 0;
-    const shadowR = style.shadow ? 0.09 * ts : 0;
-    const shadowD = style.shadow ? 0.05 * ts : 0;
-    const lean = style.italic ? 0.12 * ts : 0;
-    const padX = Math.ceil(outlinePx + shadowR + shadowD + lean + 2);
-    const padY = Math.ceil(outlinePx + shadowR + shadowD + 2);
-    c.width = Math.min(30000, Math.ceil(m.width + 2 * padX));
-    c.height = Math.ceil(lineH + 2 * padY);
-    g = c.getContext('2d');
-    g.font = font;
+    /** Размеры строки, если буквы — size точек. */
+    const measure = (size) => {
+      g.font = cssFont(style, size);
+      g.letterSpacing = `${style.spacing * size}px`;
+      const m = g.measureText(s);
+      const asc = m.fontBoundingBoxAscent || size * 0.95;
+      const desc = m.fontBoundingBoxDescent || size * 0.25;
+      const outlinePx = style.outline ? style.outlineWidth / 100 * size : 0;
+      const shadowR = style.shadow ? 0.09 * size : 0;
+      const shadowD = style.shadow ? 0.05 * size : 0;
+      const lean = style.italic ? 0.12 * size : 0;
+      const padX = Math.ceil(outlinePx + shadowR + shadowD + lean + 2);
+      const padY = Math.ceil(outlinePx + shadowR + shadowD + 2);
+      return { asc, outlinePx, shadowR, shadowD, padX, padY, width: Math.ceil(m.width + 2 * padX), height: Math.ceil((asc + desc) * 1.05 + 2 * padY) };
+    };
+    const maxW = MAX_STRIP * short;
+    const ts = fitSize(wanted, maxW, (size) => measure(size).width);
+    const { asc, outlinePx, shadowR, shadowD, padX, padY, width, height } = measure(ts);
+    c.width = Math.min(maxW, width);
+    c.height = height; // новый размер холста сбрасывает и шрифт
+    g.font = cssFont(style, ts);
     g.letterSpacing = `${style.spacing * ts}px`;
     g.textBaseline = 'alphabetic';
     const y = padY + asc;
@@ -489,7 +556,7 @@ const overlayPanel = (() => {
     } else shadow();
     g.fillStyle = rgba(style.color);
     g.fillText(s, padX, y);
-    return c;
+    return { canvas: c, ts };
   }
 
   async function runTickerFile() {
@@ -500,10 +567,9 @@ const overlayPanel = (() => {
     const w = f.width, hgt = f.height, short = Math.min(w, hgt);
     const style = tk.style;
     const line = tk.text.split('\n').map((x) => x.trim()).filter(Boolean).join('   •   ');
-    const strip = await renderStrip(line, style, short);
-    // Расположение и скорость — как у бегущей строки на телефоне (OverlayRenderer.build).
-    const ts = style.size / 100 * short;
     const margin = Math.round(ov.s.margin / 100 * short);
+    const { canvas: strip, ts } = await renderStrip(line, style, short);
+    // Расположение и скорость — как у бегущей строки на телефоне (OverlayRenderer.build).
     const pad = Math.round(0.22 * ts);
     const bandH = strip.height + 2 * pad;
     const bandTop = tk.top ? (tk.band ? 0 : margin) : (tk.band ? hgt - bandH : hgt - margin - bandH);
@@ -575,10 +641,8 @@ const overlayPanel = (() => {
       ov.lastMessageId = m.messageId;
       showToast(m.message, false, !/загружен/.test(m.message));
     }
-    if (m.state && (!ov.s || (Date.now() > ov.editingUntil && !ov.sendTimer))) {
-      ov.s = JSON.parse(JSON.stringify(m.state.settings));
-    }
-    if (!m.state) ov.s = null;
+    if (m.live && ov.unanswered > 0) ov.unanswered--; // телефон присылает настройки в ответ на каждую правку
+    takePhoneSettings();
     ensureFonts();
     if (!ov.built && ov.open) build();
     update();
@@ -616,7 +680,11 @@ const overlayPanel = (() => {
 
   return {
     onState, onTicker, renderButton,
-    onReconnect() { if (ov.open) send({ cmd: 'overlayPanel', open: true }); },
+    onReconnect() {
+      if (!ov.open) return;
+      send({ cmd: 'overlayPanel', open: true });
+      send({ cmd: 'tickerRecent' }); // ответ заодно покажет, что стало с обработкой видео
+    },
     get open() { return ov.open; },
   };
 })();
