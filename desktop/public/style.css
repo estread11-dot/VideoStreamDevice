@@ -245,7 +245,7 @@ h1 { font: 600 27px/1.25 "Segoe UI Variable Display", "Segoe UI", sans-serif; le
 /* Есть кнопка «Показать в папке» — кнопки строкой ниже текста. */
 .message.report > span, #toast:has(#toastShow:not([hidden])) > span { flex-basis: 100%; }
 .message small { margin-right: auto; color: var(--dim); }
-#messagesHome #messages { width: auto; max-height: none; margin: 18px 0 0; align-items: stretch; }
+#messagesHome #messages { justify-self: stretch; width: auto; max-height: none; margin: 18px 0 0; align-items: stretch; }
 #messagesHome #reports { align-items: stretch; }
 #messagesHome .message { box-shadow: none; }
 #messagesHome:not(:has(.message:not([hidden]))) #messages { margin: 0; }
