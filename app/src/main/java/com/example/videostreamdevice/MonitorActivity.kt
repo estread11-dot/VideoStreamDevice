@@ -2,6 +2,7 @@ package com.example.videostreamdevice
 
 import android.annotation.SuppressLint
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.AudioManager
@@ -19,6 +20,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.LinearLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -31,7 +33,8 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.widget.doAfterTextChanged
 import com.example.videostreamdevice.databinding.ActivityMonitorBinding
-import com.google.android.material.button.MaterialButton
+import com.example.videostreamdevice.databinding.ItemPhoneBinding
+import com.google.android.material.color.MaterialColors
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
@@ -77,9 +80,13 @@ class MonitorActivity : AppCompatActivity() {
     private var torchDefaultIcon: ColorStateList? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppTheme.apply(this)
         super.onCreate(savedInstanceState)
         binding = ActivityMonitorBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        arrange(resources.configuration)
+        binding.imgPair.clipToOutline = true // уголки белого поля скруглены вместе с кодом
+        binding.btnBack.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         volumeControlStream = AudioManager.STREAM_MUSIC
         nsd = NsdHelper(this)
@@ -149,6 +156,39 @@ class MonitorActivity : AppCompatActivity() {
         pairListener = PairListener { key, phoneHost, port -> main.post { onPhoneCalls(key, phoneHost, port) } }
         binding.txtTabletInfo.text = "Это устройство: ${deviceName(this)}, Android ${Build.VERSION.RELEASE}"
         updateUi()
+    }
+
+    /** Экран поворачивается без пересоздания: на широком способы подключения стоят рядом, на узком — друг под другом. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        arrange(newConfig)
+    }
+
+    private fun arrange(config: Configuration) {
+        val wide = config.screenWidthDp >= 700
+        val gap = (14 * resources.displayMetrics.density).toInt()
+        binding.ways.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        binding.cardPhones.updateLayoutParams<LinearLayout.LayoutParams> {
+            width = if (wide) 0 else ViewGroup.LayoutParams.MATCH_PARENT
+            height = if (wide) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
+            weight = if (wide) 1f else 0f
+        }
+        binding.pairPanel.updateLayoutParams<LinearLayout.LayoutParams> {
+            width = if (wide) (300 * resources.displayMetrics.density).toInt() else ViewGroup.LayoutParams.MATCH_PARENT
+            marginStart = if (wide) gap else 0
+            topMargin = if (wide) 0 else gap
+        }
+        // На узком экране и при крупном шрифте кнопка не оставила бы места адресу — тогда она под ним.
+        val tight = config.screenWidthDp / config.fontScale < 380
+        binding.manualRow.orientation = if (tight) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        binding.editHost.updateLayoutParams<LinearLayout.LayoutParams> {
+            width = if (tight) ViewGroup.LayoutParams.MATCH_PARENT else 0
+            weight = if (tight) 0f else 1f
+        }
+        binding.btnConnect.updateLayoutParams<LinearLayout.LayoutParams> {
+            width = if (tight) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
+            marginStart = if (tight) 0 else gap / 2
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -426,12 +466,10 @@ class MonitorActivity : AppCompatActivity() {
         binding.foundList.removeAllViews()
         binding.txtSearching.isVisible = found.isEmpty()
         for (f in found.values) {
-            val b = MaterialButton(this).apply {
-                text = "${f.name}\n${f.host}"
-                isAllCaps = false
-                setOnClickListener { connect(f.host) }
-            }
-            binding.foundList.addView(b)
+            val row = ItemPhoneBinding.inflate(layoutInflater, binding.foundList, true)
+            row.name.text = f.name
+            row.address.text = f.host
+            row.root.setOnClickListener { connect(f.host) }
         }
     }
 
@@ -457,6 +495,7 @@ class MonitorActivity : AppCompatActivity() {
         binding.connectPanel.isVisible = !connectedMode
         if (!connectedMode) {
             binding.txtConnectState.text = stateDetail
+            binding.txtConnectState.isVisible = stateDetail.isNotEmpty()
             binding.txtRec.isVisible = false
             binding.recFrame.isVisible = false
             binding.txtLost.isVisible = false
@@ -483,20 +522,15 @@ class MonitorActivity : AppCompatActivity() {
         binding.txtRec.isVisible = recording || pcRecording || lost
         binding.recFrame.isVisible = recording || pcRecording || lost
         binding.txtRec.text = when {
-            saving -> "СОХРАНЕНИЕ  ${NetUtils.formatDuration(st!!.recordingMs)}"
-            recording -> "● ЗАПИСЬ  ${NetUtils.formatDuration(st!!.recordingMs)}"
-            pcWaiting -> "● СЪЁМКА ИДЁТ, ЖДЁМ КОМПЬЮТЕР"
-            pcRecording -> "● ЗАПИСЬ НА КОМПЬЮТЕР"
-            lostRecording -> "● ЗАПИСЬ — НЕТ СВЯЗИ"
-            lostPcRecording -> "● ЗАПИСЬ НА КОМПЬЮТЕР — НЕТ СВЯЗИ"
+            saving -> "Сохранение… ${NetUtils.formatDuration(st!!.recordingMs)}"
+            recording -> "●  Запись ${NetUtils.formatDuration(st!!.recordingMs)}"
+            pcWaiting -> "●  Съёмка идёт, ждём компьютер"
+            pcRecording -> "●  Запись на компьютер"
+            lostRecording -> "●  Запись — нет связи"
+            lostPcRecording -> "●  Запись на компьютер — нет связи"
             else -> ""
         }
-        val amber = if (lost) ColorStateList.valueOf(ContextCompat.getColor(this, R.color.warn_amber)) else null
-        if (binding.txtRec.backgroundTintList != amber) {
-            binding.txtRec.backgroundTintList = amber
-            binding.recFrame.backgroundTintList = amber
-            binding.txtRec.setTextColor(if (lost) Color.BLACK else Color.WHITE)
-        }
+        markLost(binding.txtRec, binding.recFrame, lost)
         binding.txtOrientWarn.isVisible = flags and Protocol.FLAG_ORIENTATION_MISMATCH != 0
 
         val now = SystemClock.elapsedRealtime()
@@ -532,6 +566,7 @@ class MonitorActivity : AppCompatActivity() {
         binding.btnZoom.isVisible = remote && phone?.canZoom == true
         phone?.let { binding.btnZoom.text = PhoneInfo.formatZoom(it.zoom) }
         binding.btnRecord.isVisible = remote
+        binding.btnRecord.showStop(!saving && !pcRecording && (starting || recording))
         when {
             saving -> { binding.btnRecord.text = getString(R.string.record_saving); binding.btnRecord.isEnabled = false }
             pcRecording -> { binding.btnRecord.text = getString(R.string.recording_on_pc); binding.btnRecord.isEnabled = false }
@@ -552,6 +587,7 @@ class MonitorActivity : AppCompatActivity() {
             StreamClient.State.RECONNECTING -> "○ Переподключение: $host"
             StreamClient.State.STOPPED -> "Отключено"
         })
+        sb.setSpan(ForegroundColorSpan(themeColor(if (state == StreamClient.State.CONNECTED) R.attr.vsdOk else R.attr.vsdWarn)), 0, 1, 0)
         if (state == StreamClient.State.CONNECTED) {
             sb.append("  •  $fps к/с")
             if (st != null && st.rttMs >= 0) sb.append("  •  задержка ≈ ${st.rttMs} мс")
@@ -574,7 +610,7 @@ class MonitorActivity : AppCompatActivity() {
             sb.append("Телефон: ").append(text)
             // Скоро сядет или кончится место — выделяем, чтобы заметили до того, как запись прервётся.
             if (phone?.needsAttention == true) {
-                sb.setSpan(ForegroundColorSpan(ContextCompat.getColor(this, R.color.warn_amber)), from, sb.length, 0)
+                sb.setSpan(ForegroundColorSpan(themeColor(R.attr.vsdWarn)), from, sb.length, 0)
             }
         }
         binding.txtStatus.text = sb
@@ -582,6 +618,10 @@ class MonitorActivity : AppCompatActivity() {
 
     private fun setFullscreen(on: Boolean) {
         val controller = WindowCompat.getInsetsController(window, binding.root)
+        // Поверх картинки значки системы светлые, на экране подключения — как велит тема.
+        val light = !on && MaterialColors.isColorLight(themeColor(R.attr.vsdBg))
+        controller.isAppearanceLightStatusBars = light
+        controller.isAppearanceLightNavigationBars = light
         if (on) {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())

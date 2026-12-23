@@ -3,12 +3,14 @@ package com.example.videostreamdevice
 import android.app.Dialog
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Path
 import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -38,7 +40,6 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
@@ -98,7 +99,9 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
     private var editedAt = 0L
     private var touching = false
     private var child: Dialog? = null
-    private val accent = ContextCompat.getColor(ctx, R.color.accent)
+    private val accent = ctx.themeColor(R.attr.vsdAccent)
+    private val ink = ctx.themeColor(R.attr.vsdText)
+    private val dim = ctx.themeColor(R.attr.vsdDim)
 
     val preview = OverlaySamplePreview(ctx)
     /** Образец кадра — над прокручиваемыми настройками, чтобы изменения были видны сразу. */
@@ -237,7 +240,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         }, lp(left = 12))
         row.addView(btns, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         logo.addView(row, lp(top = 4))
-        logoInfo = TextView(ctx)
+        logoInfo = TextView(ctx).apply { setTextColor(ink) }
         logo.addView(logoInfo, lp(top = 4))
         logo.addView(note("Лучше всего — PNG с прозрачным фоном. Подойдут и JPEG, WebP, HEIF (тогда с фоном)."))
         logo.addView(switchRow("Сделать белый фон прозрачным", s.logo.whiteToAlpha) { on ->
@@ -302,18 +305,19 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         tk.addView(note("В середину или в конец готового ролика бегущую строку можно добавить в программе на компьютере."), lp(top = 8))
 
         // ----- Общее -----
-        root.addView(title("Общее"), lp(top = 24))
-        slider(root, "Отступ от краёв кадра", 0f, 10f, 0.5f, s.margin, { "${"%.1f".format(it)} %" }) { v ->
+        val common = card()
+        common.addView(title("Общее"), lp(top = 6))
+        slider(common, "Отступ от краёв кадра", 0f, 10f, 0.5f, s.margin, { "${"%.1f".format(it)} %" }) { v ->
             update { it.copy(margin = v) }
         }
-        root.addView(label("Свой шрифт"), lp(top = 12))
-        fontInfo = TextView(ctx)
-        root.addView(fontInfo)
+        common.addView(label("Свой шрифт"), lp(top = 12))
+        fontInfo = TextView(ctx).apply { setTextColor(ink) }
+        common.addView(fontInfo)
         val fontRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         fontRow.addView(button("Загрузить шрифт…", outlined = false) { picker.pickFile() })
         fontDelete = button("Удалить", outlined = true) { OverlayStore.setCustomFont(ctx, null, null) }
         fontRow.addView(fontDelete, lp(left = 8))
-        root.addView(fontRow, lp(top = 4))
+        common.addView(fontRow, lp(top = 4))
         shownFontRev = OverlayStore.fontRev
         refreshFontInfo()
         root.addView(note("Встроенные шрифты: Montserrat, Rubik, Unbounded, Oswald, Playfair Display, Comfortaa, Caveat, " +
@@ -467,7 +471,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
                 }
                 tv.typeface = FontCatalog.previewTypeface(ctx, f)
                 tv.text = "${f.name} — Пример"
-                tv.setTextColor(if (f.id == current) accent else Color.WHITE)
+                tv.setTextColor(if (f.id == current) ctx.themeColor(R.attr.vsdLink) else ink)
                 return tv
             }
         }
@@ -489,50 +493,57 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
 
     private fun title(text: String) = TextView(ctx).apply {
         this.text = text
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
         setTypeface(typeface, Typeface.BOLD)
-        setTextColor(Color.WHITE)
+        setTextColor(ink)
     }
 
     private fun label(text: String) = TextView(ctx).apply {
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        setTextColor(0xFFDDDDDD.toInt())
+        setTextColor(dim)
     }
 
     private fun note(text: String) = TextView(ctx).apply {
         this.text = text
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        setTextColor(0xFFAAAAAA.toInt())
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        setTextColor(dim)
+    }
+
+    /** Карточка раздела; её содержимое кладут внутрь. */
+    private fun card() = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundResource(R.drawable.card)
+        setPadding(px(16), px(8), px(16), px(8))
+        root.addView(this, lp(top = 12))
     }
 
     /** Раздел с заголовком и выключателем; содержимое видно, только когда раздел включён. */
     private fun section(name: String, on: Boolean, onToggle: (Boolean) -> Unit): LinearLayout {
-        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, px(8)) }
         val head = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         head.addView(title(name), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val sw = MaterialSwitch(ctx).apply { isChecked = on }
+        val sw = MaterialSwitch(ctx).apply { isChecked = on; contentDescription = name }
+        head.setOnClickListener { sw.toggle() } // нажать можно на всю строку, не только на сам выключатель
         sw.setOnCheckedChangeListener { _, checked ->
             body.visibility = if (checked) View.VISIBLE else View.GONE
             onToggle(checked)
         }
         head.addView(sw)
-        root.addView(head, lp(top = 24))
         body.visibility = if (on) View.VISIBLE else View.GONE
-        root.addView(body)
+        card().run { addView(head); addView(body) }
         return body
     }
 
     private fun switchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit) = MaterialSwitch(ctx).apply {
         this.text = text
         isChecked = on
-        setTextColor(Color.WHITE)
+        setTextColor(ink)
         setOnCheckedChangeListener { _, checked -> onChange(checked) }
     }
 
     private fun button(text: String, outlined: Boolean, onClick: () -> Unit): MaterialButton {
-        val b = if (outlined) MaterialButton(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
-        else MaterialButton(ctx)
+        val b = MaterialButton(ctx, null, if (outlined) com.google.android.material.R.attr.materialButtonOutlinedStyle else R.attr.vsdPlainButtonStyle)
         b.text = text
         b.isAllCaps = false
         b.setOnClickListener { onClick() }
@@ -560,7 +571,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
 
     private fun slider(parent: LinearLayout, name: String, from: Float, to: Float, step: Float, value: Float,
                        fmt: (Float) -> String, onChange: (Float) -> Unit) {
-        val head = TextView(ctx).apply { setTextColor(0xFFDDDDDD.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f) }
+        val head = TextView(ctx).apply { setTextColor(dim); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f) }
         val v0 = (from + (((value - from) / step).roundToInt() * step)).coerceIn(from, to)
         head.text = "$name: ${fmt(v0)}"
         val sl = Slider(ctx).apply {
@@ -605,7 +616,8 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         fun paint(sel: Anchor) {
             for ((i, b) in buttons.withIndex()) {
                 val on = Anchor.entries[i] == sel
-                b.backgroundTintList = android.content.res.ColorStateList.valueOf(if (on) accent else Color.TRANSPARENT)
+                b.backgroundTintList = ColorStateList.valueOf(if (on) accent else Color.TRANSPARENT)
+                b.setTextColor(if (on) ctx.themeColor(R.attr.vsdAccentText) else ink)
             }
         }
         for (a in Anchor.entries) {
@@ -636,7 +648,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         fun mark() {
             for ((v, c) in views) {
                 val sel = (c and 0xFFFFFF) == (current() and 0xFFFFFF)
-                (v.background as GradientDrawable).setStroke(px(if (sel) 3 else 1), if (sel) accent else 0xFF777777.toInt())
+                (v.background as GradientDrawable).setStroke(px(if (sel) 3 else 1), if (sel) accent else dim)
             }
         }
         fun choose(rgb: Int) {
@@ -655,9 +667,9 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
         val plus = TextView(ctx).apply {
             text = "+"
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(ink)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(px(1), 0xFF777777.toInt()) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(px(1), dim) }
             setOnClickListener {
                 val et = EditText(ctx).apply {
                     setText(String.format("#%06X", current() and 0xFFFFFF))
@@ -681,7 +693,7 @@ class OverlaySettingsPanel(private val activity: ComponentActivity, private val 
     }
 
     private fun checker() = GradientDrawable().apply {
-        setColor(0xFF3A3A3A.toInt())
+        setColor(0xFF6A6A6A.toInt()) // серый в любой теме: на нём виден и белый, и чёрный логотип
         cornerRadius = 8 * dp
     }
 
@@ -738,10 +750,11 @@ class OverlaySamplePreview(ctx: Context) : View(ctx) {
         set(v) { field = v; invalidate() }
     private var scene: OverlayScene? = null
     private var sceneKey: Any? = null
-    private val bg = Paint()
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val skyPortrait = sky(1920f)
     private val skyLandscape = sky(1080f)
-    private fun sky(h: Float) = LinearGradient(0f, 0f, 0f, h, 0xFF5B8DB8.toInt(), 0xFF2E4A3A.toInt(), Shader.TileMode.CLAMP)
+    private fun sky(h: Float) = LinearGradient(0f, 0f, 0f, h * 0.75f, intArrayOf(0xFF4E6A9E.toInt(), 0xFFB98C9C.toInt(), 0xFFF1BE93.toInt()), null, Shader.TileMode.CLAMP)
+    private val path = Path()
     private val started = SystemClock.uptimeMillis()
     private var running = true
 
@@ -774,15 +787,20 @@ class OverlaySamplePreview(ctx: Context) : View(ctx) {
         canvas.save()
         canvas.translate(dx, dy)
         canvas.scale(scale, scale)
-        canvas.clipRect(0f, 0f, fw.toFloat(), fh.toFloat())
-        // Условный кадр: небо, земля, солнце.
+        val corner = 16 * resources.displayMetrics.density / scale
+        path.rewind()
+        path.addRoundRect(0f, 0f, fw.toFloat(), fh.toFloat(), corner, corner, Path.Direction.CW)
+        canvas.clipPath(path)
+        // Условный кадр: вечернее небо, солнце, холмы.
         bg.shader = if (portrait) skyPortrait else skyLandscape
         canvas.drawRect(0f, 0f, fw.toFloat(), fh.toFloat(), bg)
         bg.shader = null
-        bg.color = 0x55FFE082
-        canvas.drawCircle(fw * 0.25f, fh * 0.3f, min(fw, fh) * 0.12f, bg)
-        bg.color = 0xFF3D5C45.toInt()
-        canvas.drawRect(0f, fh * 0.68f, fw.toFloat(), fh.toFloat(), bg)
+        bg.color = 0xDDFFE7C2.toInt()
+        canvas.drawCircle(fw * 0.27f, fh * 0.47f, min(fw, fh) * 0.075f, bg)
+        bg.color = 0xFF8A7391.toInt()
+        hill(canvas, fw, fh, 0.66f, 0.5f, 0.6f)
+        bg.color = 0xFF4B4D69.toInt()
+        hill(canvas, fw, fh, 0.76f, 0.92f, 0.7f)
         val s = scene
         if (s != null) {
             val tk = s.ticker
@@ -795,5 +813,16 @@ class OverlaySamplePreview(ctx: Context) : View(ctx) {
             if (tk != null && running) postInvalidateOnAnimation()
         }
         canvas.restore()
+    }
+
+    /** Холм: от левого края до правого, [left], [middle] и [right] — его высота в долях кадра. */
+    private fun hill(canvas: Canvas, w: Int, h: Int, left: Float, middle: Float, right: Float) {
+        path.rewind()
+        path.moveTo(0f, h * left)
+        path.quadTo(w * 0.45f, h * middle, w.toFloat(), h * right)
+        path.lineTo(w.toFloat(), h.toFloat())
+        path.lineTo(0f, h.toFloat())
+        path.close()
+        canvas.drawPath(path, bg)
     }
 }

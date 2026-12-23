@@ -74,7 +74,7 @@ class StreamServer(
     class Guest(val id: Int, val address: String, val name: String)
 
     /** Сведения о зрителе для экрана телефона. */
-    class Viewer(val id: Int, val address: String, val framesShown: Int, val latencyMs: Int)
+    class Viewer(val id: Int, val address: String, val name: String, val framesShown: Int, val latencyMs: Int)
 
     /** Флаги состояния. При изменении зрители узнают о нём сразу, не дожидаясь кадра. */
     @Volatile var flags: Int = 0
@@ -473,7 +473,7 @@ class StreamServer(
             thread(name = "vsd-reader", isDaemon = true) { readerLoop(firstType, firstValue) }
         }
 
-        fun takeStats() = Viewer(id, address, framesShown.getAndSet(0), lastLatencyMs)
+        fun takeStats() = Viewer(id, address, name, framesShown.getAndSet(0), lastLatencyMs)
 
         fun canAcceptFrame() = isAlive && inFlight.get() < Protocol.MAX_IN_FLIGHT
 

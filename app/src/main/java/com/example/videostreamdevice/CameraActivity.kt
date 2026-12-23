@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -44,6 +45,8 @@ import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
 import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -94,8 +97,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.core.graphics.scale
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import com.example.videostreamdevice.databinding.ActivityCameraBinding
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -297,9 +302,12 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     ) { onPermissionsResult() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppTheme.apply(this)
         super.onCreate(savedInstanceState)
         binding = ActivityCameraBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // Под системными панелями здесь чёрное в любой теме.
+        WindowCompat.getInsetsController(window, binding.root).run { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Кнопки громкости регулируют громкость сигналов начала/конца записи.
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -310,8 +318,10 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             val pad = (12 * resources.displayMetrics.density).toInt()
             v.setPadding(bars.left + pad, bars.top + pad, bars.right + pad, bars.bottom + pad)
             binding.scanPanel.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, v.paddingBottom)
+            barTop = bars.top
             insets
         }
+        binding.dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placePicture() }
 
         // Показываем на экране телефона весь кадр, без обрезки.
         binding.previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
@@ -358,6 +368,13 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         binding.btnQr.setOnClickListener { setScanning(true) }
         binding.btnScanCancel.setOnClickListener { setScanning(false) }
         binding.btnDim.setOnClickListener { setDimmed(true) }
+        arrange(resources.configuration)
+        infoOpen = prefs.getBoolean(KEY_INFO, false)
+        binding.infoCard.setOnClickListener {
+            infoOpen = !infoOpen
+            prefs.edit { putBoolean(KEY_INFO, infoOpen) }
+            refreshInfo()
+        }
         binding.dimPanel.setOnClickListener { setDimmed(false) }
         binding.btnOverlay.setOnClickListener { openOverlaySettings() }
         OverlayStore.init(this)
@@ -393,6 +410,49 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
 
         refreshUi()
         requestPermissions()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        arrange(newConfig)
+    }
+
+    /**
+     * Телефон на боку: все кнопки в одну строку. Стоя — в две, и подложка только под нижней:
+     * так меньше закрыта картинка и видны надписи у нижнего края кадра.
+     */
+    private fun arrange(config: Configuration) {
+        val dp = resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+        val flat = config.screenWidthDp >= 780 && config.screenHeightDp < 480 && config.fontScale < 1.2f
+        binding.dock.orientation = if (flat) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        binding.dock.limit = px(if (flat) 800 else 560)
+        binding.dockMain.updateLayoutParams<LinearLayout.LayoutParams> {
+            width = if (flat) 0 else LinearLayout.LayoutParams.MATCH_PARENT
+            weight = if (flat) 1f else 0f
+            marginStart = if (flat) px(8) else 0
+            topMargin = if (flat) 0 else px(4)
+        }
+        val (panel, bare) = if (flat) binding.dock to binding.dockMain else binding.dockMain to binding.dock
+        panel.setBackgroundResource(R.drawable.panel_over)
+        panel.setPadding(px(10), px(6), px(10), px(6))
+        bare.background = null
+        bare.setPadding(0, 0, 0, 0)
+    }
+
+    /** Высота строки состояния. */
+    private var barTop = 0
+
+    /**
+     * Телефон стоит: кадр 9:16 короче вытянутого экрана, сверху и снизу пусто. Поднимаем картинку настолько,
+     * чтобы нижний ряд кнопок её не закрывал, но не выше строки состояния.
+     */
+    private fun placePicture() {
+        val root = binding.root
+        val empty = (root.height - root.width * 16 / 9) / 2
+        val covered = root.height - empty - (binding.dock.top + binding.dockMain.top)
+        val up = min(empty - barTop, covered).coerceAtLeast(0)
+        for (v in listOf(binding.previewView, binding.overlayPreview, binding.scanFrame)) v.translationY = -up.toFloat()
     }
 
     /** Случайный жест «назад» не должен обрывать съёмку: во время записи выходим только со второго раза. */
@@ -2142,6 +2202,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     private fun refreshUi() {
         val pcActive = pcState == PcState.ACTIVE || pcState == PcState.STARTING
         val rec = binding.btnRecord
+        rec.showStop(pcState == PcState.SUSPENDED || !pcActive && !recStopping && (phoneRecPending || isRecording))
         when {
             pcActive -> { rec.label(R.string.recording_on_pc, R.string.recording_on_pc_short); rec.isEnabled = false }
             pcState == PcState.SUSPENDED -> { rec.label(R.string.record_stop, R.string.record_stop_short); rec.isEnabled = true }
@@ -2155,7 +2216,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         }
 
         binding.btnOverlay.isEnabled = !phoneRecBusy && pcState == PcState.IDLE
-        binding.btnOverlay.alpha = if (overlayOn) 1f else 0.75f
+        // Надписи включены — значок в цвете темы.
+        binding.btnOverlay.iconTint = if (overlayOn && binding.btnOverlay.isEnabled) ColorStateList.valueOf(themeColor(R.attr.vsdAccent)) else torchDefaultIcon
         // Во время записи надписи не меняются — окно на компьютере должно об этом знать.
         val locked = phoneRecBusy || pcState != PcState.IDLE
         backGuard.isEnabled = locked
@@ -2203,12 +2265,13 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         binding.txtRec.isVisible = showRec
         val now = SystemClock.elapsedRealtime()
         binding.txtRec.text = when {
-            isRecording -> (if (recStopping) "СОХРАНЕНИЕ  " else "● ЗАПИСЬ  ") + NetUtils.formatDuration(recordedMs(now))
-            pcState == PcState.ACTIVE -> "● ЗАПИСЬ НА КОМПЬЮТЕР  " + NetUtils.formatDuration(now - pcStartedAt)
-            pcState == PcState.STARTING -> "● ЗАПИСЬ НА КОМПЬЮТЕР…"
-            pcState == PcState.SUSPENDED -> "● НЕТ СВЯЗИ, СЪЁМКА ПРОДОЛЖАЕТСЯ  " + NetUtils.formatDuration(now - pcStartedAt)
+            isRecording -> (if (recStopping) "Сохранение… " else "●  Запись ") + NetUtils.formatDuration(recordedMs(now))
+            pcState == PcState.ACTIVE -> "●  Запись на компьютер " + NetUtils.formatDuration(now - pcStartedAt)
+            pcState == PcState.STARTING -> "●  Запись на компьютер…"
+            pcState == PcState.SUSPENDED -> "●  Нет связи, съёмка продолжается " + NetUtils.formatDuration(now - pcStartedAt)
             else -> ""
         }
+        markLost(binding.txtRec, binding.recFrame, pcState == PcState.SUSPENDED)
         binding.txtOrientWarn.isVisible = orientationMismatch
         binding.btnDim.isVisible = cameraOpen && !testing
         binding.btnQr.isVisible = cameraOpen && !testing && !locked
@@ -2295,53 +2358,74 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
                 orientationMismatch = false
             }
             refreshUi()
-
-            val ips = addresses
-            val sb = StringBuilder()
-            sb.append(if (ips == null) "Узнаю адрес телефона…"
-                      else if (ips.isEmpty()) "Нет сети Wi-Fi. Подключитесь к Wi-Fi или включите точку доступа."
-                      else "Адрес для планшета и компьютера: ${ips.joinToString("  или  ")}")
-            sb.append('\n')
-            sb.append(viewersText.ifEmpty { "Зритель: ожидание подключения…" })
-            sb.append('\n')
-            val videoRes = videoCapture?.resolutionInfo?.resolution
-            val streamRes = imageAnalysis?.resolutionInfo?.resolution
-            if (pcBinding) {
-                // Запись на компьютер: камера отдаёт кадры нужного размера, телефон сжимает их сам.
-                val size = pcVideoSize.ifEmpty { sizeText(streamRes) }
-                sb.append("Видео на компьютер: $size")
-            } else {
-                sb.append("Видео: ${sizeText(videoRes)}")
-                sb.append(", поток: ${if (fallbackMode) "с экрана" else sizeText(streamRes)}")
-            }
-            sb.append(", камера: $hardwareLevel")
-            sb.append('\n')
-            val orient = if (isPortrait(streamRotation())) "вертикальная" else "горизонтальная"
-            sb.append("Ориентация видео: $orient")
-            sb.append(if (rotationFrozen) " (на время записи)" else " — как держите телефон")
-            if (phoneInfo.recordMinutes >= 0) sb.append("\nМеста в телефоне: примерно на ${PhoneInfo.formatMinutes(phoneInfo.recordMinutes)} записи")
-            if (phoneInfo.hot) sb.append("\nТелефон перегревается: дайте ему остыть, иначе запись может прерваться")
-            if (pcState == PcState.SUSPENDED) sb.append("\nЗапись на компьютер: связь потеряна. Снимаем дальше и дошлём, когда компьютер вернётся.")
-            if (!audioGranted) sb.append("\nЗвук: нет разрешения на микрофон")
-            if (overlayOn && overlayEffectFailed) sb.append("\nНадписи: в запись на телефон не попадают (камера не поддерживает)")
-            // Подробности о фонарике — только если камера сообщает, что он не загорелся.
-            if (torchProblem()) sb.append("\nПодсветка: ").append(describeFlash())
-            torchTestSummary?.let { sb.append("\nПроверка подсветки: ").append(it) }
-            binding.txtStatus.text = sb.toString()
+            refreshInfo()
             main.postDelayed(this, 500)
         }
+    }
+
+    /** Сведения вверху экрана показаны подробно. */
+    private var infoOpen = false
+
+    /** Сведения вверху: кто подключён, адрес, кадр; по касанию — подробности. Неполадки видны всегда. */
+    @SuppressLint("SetTextI18n")
+    private fun refreshInfo() {
+        val ips = addresses
+        val connected = viewersText.isNotEmpty()
+        binding.icInfo.rotation = if (infoOpen) 180f else 0f
+        val dot = themeColor(if (connected) R.attr.vsdOk else R.attr.vsdWarn)
+        if (binding.dotViewer.backgroundTintList?.defaultColor != dot) binding.dotViewer.backgroundTintList = ColorStateList.valueOf(dot)
+        binding.txtViewer.show(viewersText.ifEmpty { "Жду подключения монитора" })
+        binding.txtAddress.show(when {
+            connected && !infoOpen -> ""
+            ips == null -> "Узнаю адрес телефона…"
+            ips.isEmpty() -> "Нет сети Wi‑Fi"
+            else -> "Адрес: ${ips.joinToString("  или  ")}"
+        })
+        val videoRes = videoCapture?.resolutionInfo?.resolution
+        val streamRes = imageAnalysis?.resolutionInfo?.resolution
+        val orient = if (isPortrait(streamRotation())) "вертикальный" else "горизонтальный"
+        val room = if (phoneInfo.recordMinutes >= 0) PhoneInfo.formatMinutes(phoneInfo.recordMinutes) else null
+        binding.txtStatus.show(if (infoOpen) listOfNotNull(
+            "Кадр $orient" + if (rotationFrozen) " (на время записи)" else " — как держите телефон",
+            // Запись на компьютер: камера отдаёт кадры нужного размера, телефон сжимает их сам.
+            if (pcBinding) "Видео на компьютер: ${pcVideoSize.ifEmpty { sizeText(streamRes) }}"
+            else "Видео: ${sizeText(videoRes)}, на мониторы: ${if (fallbackMode) "с экрана" else sizeText(streamRes)}",
+            room?.let { "Места в телефоне: примерно на $it записи" },
+            "Камера: $hardwareLevel",
+        ).joinToString("\n") else listOfNotNull("Кадр $orient", qualityName(videoRes ?: streamRes), room?.let { "места на $it" }).joinToString(" · "))
+        binding.txtTrouble.show(listOfNotNull(
+            if (ips?.isEmpty() == true) "Подключитесь к Wi‑Fi или включите точку доступа." else null,
+            if (phoneInfo.hot) "Телефон перегревается: дайте ему остыть, иначе запись может прерваться" else null,
+            if (pcState == PcState.SUSPENDED) "Связь с компьютером потеряна. Снимаем дальше и дошлём, когда он вернётся." else null,
+            if (!audioGranted) "Звук: нет разрешения на микрофон" else null,
+            if (overlayOn && overlayEffectFailed) "Надписи: в запись на телефон не попадают (камера не поддерживает)" else null,
+            // Подробности о фонарике — только если камера сообщает, что он не загорелся.
+            if (torchProblem()) "Подсветка: ${describeFlash()}" else null,
+            torchTestSummary?.let { "Проверка подсветки: $it" },
+        ).joinToString("\n"))
+    }
+
+    /** Пустую строку прячем, а прежний текст не ставим заново: экран не перестраивается дважды в секунду. */
+    private fun TextView.show(value: String) {
+        if (text.toString() != value) text = value
+        isVisible = value.isNotEmpty()
+    }
+
+    private fun qualityName(s: Size?) = when (val lines = if (s == null) 0 else min(s.width, s.height)) {
+        0 -> null
+        in 2160..Int.MAX_VALUE -> "4K"
+        in 1080 until 2160 -> "Full HD"
+        in 720 until 1080 -> "HD"
+        else -> "${lines}p"
     }
 
     /** «1920×1080» — длинная сторона первой: как повёрнут кадр, сказано отдельной строкой. */
     private fun sizeText(s: Size?) = if (s == null) "—" else "${max(s.width, s.height)}×${min(s.width, s.height)}"
 
     private fun describeViewers(list: List<StreamServer.Viewer>, windowMs: Long): String {
-        fun one(v: StreamServer.Viewer) = "${v.address}, ${(v.framesShown * 1000L + windowMs / 2) / windowMs.coerceAtLeast(1)} к/с" +
-            if (v.latencyMs >= 0) ", задержка ≈ ${v.latencyMs} мс" else ""
-        return when (list.size) {
-            0 -> ""
-            1 -> "Зритель: подключён (${one(list[0])})"
-            else -> "Зрители: " + list.joinToString(";  ") { one(it) }
+        return list.joinToString("\n") { v ->
+            v.name.ifEmpty { "Монитор ${v.address}" } + " · ${(v.framesShown * 1000L + windowMs / 2) / windowMs.coerceAtLeast(1)} к/с" +
+                if (v.latencyMs >= 0) " · ${v.latencyMs} мс" else ""
         }
     }
 
@@ -2598,6 +2682,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         private const val OK = "ДА"
         private const val KEY_TORCH_WAY = "torchWay"
         private const val KEY_CAMERA_ID = "cameraId"
+        private const val KEY_INFO = "infoOpen"
 
         /** Поворот по часовой (0/90/180/270), при котором кадр в естественной ориентации становится «прямым». */
         private fun deviceDegrees(rotation: Int) = when (rotation) {

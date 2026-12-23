@@ -14,12 +14,14 @@ class OverlaySettingsActivity : AppCompatActivity() {
     private var panel: OverlaySettingsPanel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppTheme.apply(this)
         super.onCreate(savedInstanceState)
         val p = OverlaySettingsPanel(this, picker)
         panel = p
         val bar = MaterialToolbar(this).apply {
             title = getString(R.string.overlay_title)
-            setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
+            setNavigationIcon(R.drawable.ic_back)
+            setNavigationIconTint(themeColor(R.attr.vsdText))
             setNavigationOnClickListener { finish() }
         }
         val col = LinearLayout(this).apply {

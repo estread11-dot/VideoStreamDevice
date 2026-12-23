@@ -1,8 +1,271 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <style name="Theme.VideoStreamDevice" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">@color/accent</item>
-        <item name="colorOnPrimary">@android:color/white</item>
-        <item name="android:windowBackground">@android:color/black</item>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Пять тем, как в окне на компьютере; выбирает AppTheme. Цвета те же — это проверяет тест desktop/test/themes.test.js. -->
+
+    <!-- Кофе и терракота -->
+    <style name="Theme.Vsd.Coffee" parent="Base.Vsd.Dark">
+        <item name="vsdBg">#211712</item>
+        <item name="vsdPanel">#2C2019</item>
+        <item name="vsdAlt">#392A21</item>
+        <item name="vsdInput">#1A120E</item>
+        <item name="vsdBorder">#54402F</item>
+        <item name="vsdPressed">#5C4435</item>
+        <item name="vsdText">#F5E8D5</item>
+        <item name="vsdDim">#BBA58D</item>
+        <item name="vsdAccent">#D9653A</item>
+        <item name="vsdAccentText">#FFF6EA</item>
+        <item name="vsdButton">#C95B33</item>
+        <item name="vsdLink">#EA7C4E</item>
+        <item name="vsdOk">#4FC9A4</item>
+        <item name="vsdWarn">#F4B860</item>
+        <item name="vsdRec">#D5413B</item>
+        <item name="vsdRecInk">#FF8A7E</item>
+    </style>
+
+    <!-- Ель и янтарь -->
+    <style name="Theme.Vsd.Spruce" parent="Base.Vsd.Dark">
+        <item name="vsdBg">#10201A</item>
+        <item name="vsdPanel">#172B24</item>
+        <item name="vsdAlt">#1F392F</item>
+        <item name="vsdInput">#0B1713</item>
+        <item name="vsdBorder">#30574A</item>
+        <item name="vsdPressed">#30594A</item>
+        <item name="vsdText">#ECF3E4</item>
+        <item name="vsdDim">#9BB6A5</item>
+        <item name="vsdAccent">#D99A1C</item>
+        <item name="vsdAccentText">#1A1304</item>
+        <item name="vsdButton">#D99A1C</item>
+        <item name="vsdLink">#D99A1C</item>
+        <item name="vsdOk">#7EDB9C</item>
+        <item name="vsdWarn">#FFD27A</item>
+        <item name="vsdRec">#D04739</item>
+        <item name="vsdRecInk">#FF9A86</item>
+    </style>
+
+    <!-- Полночь и лаванда -->
+    <style name="Theme.Vsd.Midnight" parent="Base.Vsd.Dark">
+        <item name="vsdBg">#14131F</item>
+        <item name="vsdPanel">#1C1B2B</item>
+        <item name="vsdAlt">#262439</item>
+        <item name="vsdInput">#0E0D17</item>
+        <item name="vsdBorder">#3A3756</item>
+        <item name="vsdPressed">#3C3A5A</item>
+        <item name="vsdText">#ECEAF8</item>
+        <item name="vsdDim">#A7A3C4</item>
+        <item name="vsdAccent">#8E7CF0</item>
+        <item name="vsdAccentText">#14131F</item>
+        <item name="vsdButton">#8E7CF0</item>
+        <item name="vsdLink">#A596F5</item>
+        <item name="vsdOk">#5EE0B5</item>
+        <item name="vsdWarn">#FFCB7A</item>
+        <item name="vsdRec">#D24062</item>
+        <item name="vsdRecInk">#FF8FA9</item>
+    </style>
+
+    <!-- Крем и терракота -->
+    <style name="Theme.Vsd.Claude" parent="Base.Vsd.Light">
+        <item name="vsdBg">#FAF9F5</item>
+        <item name="vsdPanel">#F0EEE6</item>
+        <item name="vsdAlt">#E8E5DA</item>
+        <item name="vsdInput">#FFFFFF</item>
+        <item name="vsdBorder">#D9D5C8</item>
+        <item name="vsdPressed">#D6D1C2</item>
+        <item name="vsdText">#1F1E1D</item>
+        <item name="vsdDim">#6B6860</item>
+        <item name="vsdAccent">#D97757</item>
+        <item name="vsdAccentText">#FFFFFF</item>
+        <item name="vsdButton">#BF5B3A</item>
+        <item name="vsdLink">#A34C2C</item>
+        <item name="vsdOk">#0C7770</item>
+        <item name="vsdWarn">#9A5B13</item>
+        <item name="vsdRec">#C8331B</item>
+        <item name="vsdRecInk">#B02A14</item>
+    </style>
+
+    <!-- Бумага и чернила -->
+    <style name="Theme.Vsd.Paper" parent="Base.Vsd.Light">
+        <item name="vsdBg">#F6F7F9</item>
+        <item name="vsdPanel">#ECEEF2</item>
+        <item name="vsdAlt">#E2E5EB</item>
+        <item name="vsdInput">#FFFFFF</item>
+        <item name="vsdBorder">#CDD2DB</item>
+        <item name="vsdPressed">#CFD5DE</item>
+        <item name="vsdText">#1B2230</item>
+        <item name="vsdDim">#5E6878</item>
+        <item name="vsdAccent">#2F6FDE</item>
+        <item name="vsdAccentText">#FFFFFF</item>
+        <item name="vsdButton">#2F6FDE</item>
+        <item name="vsdLink">#2459BD</item>
+        <item name="vsdOk">#1A794D</item>
+        <item name="vsdWarn">#8A5200</item>
+        <item name="vsdRec">#C62828</item>
+        <item name="vsdRecInk">#B3201F</item>
+    </style>
+
+    <!-- С этой темой приложение запускается, пока не прочитан выбор человека. -->
+    <style name="Theme.VideoStreamDevice" parent="Theme.Vsd.Coffee" />
+
+    <!-- Как цвета темы ложатся на элементы Material. -->
+    <style name="Base.Vsd.Dark" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">?attr/vsdAccent</item>
+        <item name="colorOnPrimary">?attr/vsdAccentText</item>
+        <item name="colorPrimaryContainer">?attr/vsdPressed</item>
+        <item name="colorOnPrimaryContainer">?attr/vsdText</item>
+        <item name="colorSecondary">?attr/vsdAccent</item>
+        <item name="colorOnSecondary">?attr/vsdAccentText</item>
+        <item name="colorSecondaryContainer">?attr/vsdPressed</item>
+        <item name="colorOnSecondaryContainer">?attr/vsdText</item>
+        <item name="colorError">?attr/vsdRecInk</item>
+        <item name="android:colorBackground">?attr/vsdBg</item>
+        <item name="colorOnBackground">?attr/vsdText</item>
+        <item name="colorSurface">?attr/vsdBg</item>
+        <item name="colorOnSurface">?attr/vsdText</item>
+        <item name="colorSurfaceVariant">?attr/vsdInput</item>
+        <item name="colorOnSurfaceVariant">?attr/vsdDim</item>
+        <item name="colorSurfaceContainerLowest">?attr/vsdInput</item>
+        <item name="colorSurfaceContainerLow">?attr/vsdBg</item>
+        <item name="colorSurfaceContainer">?attr/vsdPanel</item>
+        <item name="colorSurfaceContainerHigh">?attr/vsdPanel</item>
+        <item name="colorSurfaceContainerHighest">?attr/vsdInput</item>
+        <item name="colorOutline">?attr/vsdDim</item>
+        <item name="colorOutlineVariant">?attr/vsdBorder</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="android:textColorPrimary">?attr/vsdText</item>
+        <item name="android:textColorSecondary">?attr/vsdDim</item>
+        <item name="android:textColorHint">?attr/vsdDim</item>
+        <item name="android:windowBackground">?attr/vsdBg</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="s">?attr/vsdBg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="materialButtonStyle">@style/Widget.Vsd.Button</item>
+        <item name="materialButtonOutlinedStyle">@style/Widget.Vsd.Button.Outlined</item>
+        <item name="borderlessButtonStyle">@style/Widget.Vsd.Button.Text</item>
+        <item name="vsdPlainButtonStyle">@style/Widget.Vsd.Button.Tonal</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.Vsd.Dialog</item>
+        <item name="textInputOutlinedStyle">@style/Widget.Vsd.TextInput</item>
+    </style>
+    <style name="Base.Vsd.Light" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">?attr/vsdAccent</item>
+        <item name="colorOnPrimary">?attr/vsdAccentText</item>
+        <item name="colorPrimaryContainer">?attr/vsdPressed</item>
+        <item name="colorOnPrimaryContainer">?attr/vsdText</item>
+        <item name="colorSecondary">?attr/vsdAccent</item>
+        <item name="colorOnSecondary">?attr/vsdAccentText</item>
+        <item name="colorSecondaryContainer">?attr/vsdPressed</item>
+        <item name="colorOnSecondaryContainer">?attr/vsdText</item>
+        <item name="colorError">?attr/vsdRecInk</item>
+        <item name="android:colorBackground">?attr/vsdBg</item>
+        <item name="colorOnBackground">?attr/vsdText</item>
+        <item name="colorSurface">?attr/vsdBg</item>
+        <item name="colorOnSurface">?attr/vsdText</item>
+        <item name="colorSurfaceVariant">?attr/vsdInput</item>
+        <item name="colorOnSurfaceVariant">?attr/vsdDim</item>
+        <item name="colorSurfaceContainerLowest">?attr/vsdInput</item>
+        <item name="colorSurfaceContainerLow">?attr/vsdBg</item>
+        <item name="colorSurfaceContainer">?attr/vsdPanel</item>
+        <item name="colorSurfaceContainerHigh">?attr/vsdPanel</item>
+        <item name="colorSurfaceContainerHighest">?attr/vsdInput</item>
+        <item name="colorOutline">?attr/vsdDim</item>
+        <item name="colorOutlineVariant">?attr/vsdBorder</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="android:textColorPrimary">?attr/vsdText</item>
+        <item name="android:textColorSecondary">?attr/vsdDim</item>
+        <item name="android:textColorHint">?attr/vsdDim</item>
+        <item name="android:windowBackground">?attr/vsdBg</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="s">?attr/vsdBg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="materialButtonStyle">@style/Widget.Vsd.Button</item>
+        <item name="materialButtonOutlinedStyle">@style/Widget.Vsd.Button.Outlined</item>
+        <item name="borderlessButtonStyle">@style/Widget.Vsd.Button.Text</item>
+        <item name="vsdPlainButtonStyle">@style/Widget.Vsd.Button.Tonal</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.Vsd.Dialog</item>
+        <item name="textInputOutlinedStyle">@style/Widget.Vsd.TextInput</item>
+    </style>
+
+    <style name="ThemeOverlay.Vsd.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.Vsd.Button.Text</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.Vsd.Button.Text</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.Vsd.Button.Text</item>
+    </style>
+
+    <!-- Кнопки: скруглённые прямоугольники, как в окне на компьютере. -->
+    <style name="Shape.Vsd.Button" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">14dp</item>
+    </style>
+    <style name="Widget.Vsd.Button" parent="Widget.Material3.Button">
+        <item name="shapeAppearance">@style/Shape.Vsd.Button</item>
+        <item name="backgroundTint">@color/button_main</item>
+        <item name="android:textColor">@color/button_main_text</item>
+        <item name="iconTint">@color/button_main_text</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+    <!-- Обычная кнопка. -->
+    <style name="Widget.Vsd.Button.Tonal">
+        <item name="backgroundTint">@color/button_plain</item>
+        <item name="android:textColor">@color/button_plain_text</item>
+        <item name="iconTint">@color/button_plain_text</item>
+        <item name="rippleColor">@color/ripple</item>
+        <item name="strokeColor">?attr/vsdBorder</item>
+        <item name="strokeWidth">1dp</item>
+    </style>
+    <style name="Widget.Vsd.Button.Outlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="shapeAppearance">@style/Shape.Vsd.Button</item>
+        <item name="android:textColor">@color/button_plain_text</item>
+        <item name="strokeColor">?attr/vsdBorder</item>
+        <item name="rippleColor">@color/ripple</item>
+    </style>
+    <style name="Widget.Vsd.Button.Text" parent="Widget.Material3.Button.TextButton">
+        <item name="shapeAppearance">@style/Shape.Vsd.Button</item>
+        <item name="android:textColor">?attr/vsdLink</item>
+        <item name="rippleColor">@color/ripple</item>
+    </style>
+    <!-- «Начать запись»; во время записи вид меняет RecordButton. -->
+    <style name="Widget.Vsd.Button.Record">
+        <item name="backgroundTint">@color/button_record</item>
+        <item name="android:textColor">@color/button_record_text</item>
+        <item name="iconTint">@color/button_record_text</item>
+        <item name="icon">@drawable/ic_record</item>
+        <item name="iconGravity">textStart</item>
+        <item name="iconSize">12dp</item>
+        <item name="strokeColor">@color/button_record_stroke</item>
+        <item name="strokeWidth">2dp</item>
+    </style>
+    <style name="Widget.Vsd.TextInput" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="boxBackgroundColor">?attr/vsdInput</item>
+        <item name="boxStrokeColor">@color/input_stroke</item>
+        <item name="hintTextColor">?attr/vsdLink</item>
+        <item name="boxCornerRadiusTopStart">12dp</item>
+        <item name="boxCornerRadiusTopEnd">12dp</item>
+        <item name="boxCornerRadiusBottomStart">12dp</item>
+        <item name="boxCornerRadiusBottomEnd">12dp</item>
+    </style>
+
+    <!-- Надписи. -->
+    <style name="Text.Vsd" parent="">
+        <item name="android:textColor">?attr/vsdText</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+    <style name="Text.Vsd.Title">
+        <item name="android:textSize">24sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">-0.01</item>
+    </style>
+    <style name="Text.Vsd.Name">
+        <item name="android:textSize">17sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Text.Vsd.Note">
+        <item name="android:textColor">?attr/vsdDim</item>
+        <item name="android:textSize">13.5sp</item>
+    </style>
+    <!-- Заголовок карточки: мелкие заглавные буквы. -->
+    <style name="Text.Vsd.Head">
+        <item name="android:textColor">?attr/vsdDim</item>
+        <item name="android:textSize">12.5sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.06</item>
     </style>
 </resources>

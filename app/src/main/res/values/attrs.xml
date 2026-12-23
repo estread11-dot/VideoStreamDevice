@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Цвета тем. Значения — в themes.xml, те же, что у окна на компьютере (desktop/public/style.css). -->
+<resources>
+    <attr name="vsdBg" format="color" /> <!-- фон экрана -->
+    <attr name="vsdPanel" format="color" /> <!-- карточки и панели -->
+    <attr name="vsdAlt" format="color" /> <!-- обычные кнопки -->
+    <attr name="vsdInput" format="color" /> <!-- поля и дорожки переключателей -->
+    <attr name="vsdBorder" format="color" /> <!-- границы -->
+    <attr name="vsdPressed" format="color" /> <!-- выбранное -->
+    <attr name="vsdText" format="color" /> <!-- текст -->
+    <attr name="vsdDim" format="color" /> <!-- пояснения -->
+    <attr name="vsdAccent" format="color" /> <!-- главный цвет темы -->
+    <attr name="vsdAccentText" format="color" /> <!-- текст на нём -->
+    <attr name="vsdButton" format="color" /> <!-- главная кнопка -->
+    <attr name="vsdLink" format="color" /> <!-- ссылки и текстовые кнопки -->
+    <attr name="vsdOk" format="color" /> <!-- связь есть -->
+    <attr name="vsdWarn" format="color" /> <!-- предупреждения -->
+    <attr name="vsdRec" format="color" /> <!-- запись -->
+    <attr name="vsdRecInk" format="color" /> <!-- запись — цвет текста -->
+    <attr name="vsdPlainButtonStyle" format="reference" /> <!-- обычная кнопка, созданная в коде -->
+</resources>

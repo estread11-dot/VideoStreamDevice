@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Выбрана (activated) — запись уже идёт: кнопка «Остановить» с красной рамкой. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:alpha="0.55" android:color="?attr/vsdAlt" android:state_enabled="false" />
+    <item android:color="?attr/vsdPanel" android:state_activated="true" />
+    <item android:color="?attr/vsdRec" />
+</selector>

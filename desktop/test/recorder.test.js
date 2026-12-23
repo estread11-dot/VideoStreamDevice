@@ -305,8 +305,9 @@ describe('прерванная запись', { skip, concurrency: true }, () =>
 
   test('файл ещё пишется другой программой или пуст: не мешаем', async () => {
     const { job, names } = await interrupted();
-    const other = spawn(ff.path, ['-v', 'error', '-re', '-i', job.mkv, '-f', 'null', '-'], { windowsHide: true, stdio: 'ignore' });
-    await waitFor(() => { try { fs.renameSync(job.mkv, job.mkv); return false; } catch { return true; } }, 5000, 'file in use');
+    // По кругу: на загруженном компьютере ролик иначе кончился бы раньше, чем мы заметим, что файл занят.
+    const other = spawn(ff.path, ['-v', 'error', '-re', '-stream_loop', '-1', '-i', job.mkv, '-f', 'null', '-'], { windowsHide: true, stdio: 'ignore' });
+    await waitFor(() => { try { fs.renameSync(job.mkv, job.mkv); return false; } catch { return true; } }, 20000, 'file in use');
     assert.equal(await recoverFile(ff, job), null);
     assert.deepEqual(names(), ['VSD_2026-01-02_03-04-05.recording.mkv']);
     other.kill();

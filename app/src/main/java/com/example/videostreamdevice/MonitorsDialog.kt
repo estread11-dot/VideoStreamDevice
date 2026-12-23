@@ -9,7 +9,6 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -25,13 +24,13 @@ object MonitorsDialog {
         val access = ViewerAccess.of(activity)
         val dp = activity.resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
-        fun text(size: Float) = TextView(activity).apply { textSize = size }
+        fun text(size: Float, color: Int = R.attr.vsdText) = TextView(activity).apply { textSize = size; setTextColor(activity.themeColor(color)) }
 
         val hint = text(14f)
         fun showHint() {
             hint.text = if (access.askNew) "Новое устройство не увидит картинку и не сможет управлять съёмкой, пока вы не разрешите это на экране камеры."
                 else "Сейчас подключиться к камере и управлять съёмкой может любой в той же сети Wi‑Fi."
-            hint.setTextColor(ContextCompat.getColor(activity, if (access.askNew) R.color.hint_text else R.color.warn_amber))
+            hint.setTextColor(activity.themeColor(if (access.askNew) R.attr.vsdDim else R.attr.vsdWarn))
         }
         showHint()
         val ask = MaterialSwitch(activity).apply {
@@ -46,18 +45,20 @@ object MonitorsDialog {
         fun render() {
             rows.removeAllViews()
             val monitors = access.monitors
-            if (monitors.isEmpty()) rows.addView(text(14f).apply { text = "Пока ни одного. Устройство появится здесь, когда вы разрешите ему подключиться." })
+            if (monitors.isEmpty()) rows.addView(text(14f, R.attr.vsdDim).apply { text = "Пока ни одного. Устройство появится здесь, когда вы разрешите ему подключиться." })
             for (m in monitors) rows.addView(LinearLayout(activity).apply {
                 gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.input)
+                setPadding(px(14), px(8), px(2), px(8))
                 val about = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
                 about.addView(text(16f).apply { text = m.name.ifEmpty { "Устройство ${m.address}" }; setTypeface(typeface, Typeface.BOLD) })
-                about.addView(text(12f).apply { text = "разрешён ${day.format(Date(m.allowedAt))}, адрес был ${m.address}" })
+                about.addView(text(12.5f, R.attr.vsdDim).apply { text = "Разрешён ${day.format(Date(m.allowedAt))}\nАдрес был ${m.address}" })
                 addView(about, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                 addView(MaterialButton(activity, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
                     text = "Забыть"
                     setOnClickListener { access.forget(m); render() }
                 })
-            })
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = px(8) })
         }
         render()
 

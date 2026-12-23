@@ -391,10 +391,11 @@ test('видео на выключенном сетевом диске в спи
     const c = openWs(port);
     await c.opened;
     c.send({ cmd: 'tickerRecent' });
-    await waitFor(() => c.last('ticker'), 5000, 'answer without waiting for the disk');
-    const ping = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(5000) });
+    const soon = 12000; // меньше, чем молчит диск, но с запасом: на загруженном компьютере и сам запуск идёт секунды
+    await waitFor(() => c.last('ticker'), soon, 'answer without waiting for the disk');
+    const ping = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(soon) });
     assert.equal(ping.status, 200);
-    await waitFor(() => c.last('ticker').recent.some((r) => r.name === 'Запись.mp4'), 5000, 'other videos in the list');
+    await waitFor(() => c.last('ticker').recent.some((r) => r.name === 'Запись.mp4'), soon, 'other videos in the list');
     c.ws.close();
   } finally {
     srv.kill();

@@ -2,9 +2,9 @@
 <resources>
     <string name="app_name">Камера → Монитор</string>
     <string name="mode_camera">Телефон — камера</string>
-    <string name="mode_camera_hint">Снимает на заднюю камеру, записывает видео и передаёт изображение на планшет и компьютер</string>
+    <string name="mode_camera_hint">Снимает, записывает и передаёт картинку на планшет и компьютер</string>
     <string name="mode_monitor">Планшет — монитор</string>
-    <string name="mode_monitor_hint">Показывает изображение с телефона на весь экран и управляет съёмкой</string>
+    <string name="mode_monitor_hint">Показывает картинку с телефона на весь экран и управляет съёмкой</string>
     <string name="main_network_hint">Устройства должны быть в одной сети Wi-Fi (интернет не нужен). Можно включить точку доступа на телефоне и подключить к ней планшет или компьютер.</string>
     <string name="record_start">Начать запись</string>
     <string name="record_start_short">Запись</string>
@@ -14,7 +14,7 @@
     <string name="record_saving">Сохранение…</string>
     <string name="record_saving_short">Ждите…</string>
     <string name="zoom">Увеличение</string>
-    <string name="updates">Новые версии на GitHub</string>
+    <string name="updates">Новые версии</string>
     <string name="monitors">Разрешённые мониторы</string>
     <string name="scan">Подключить монитор по QR-коду</string>
     <string name="scan_short">QR</string>
@@ -23,7 +23,7 @@
     <string name="cancel">Отмена</string>
     <string name="pair_title">По QR-коду</string>
     <string name="pair_code">QR-код для подключения телефона</string>
-    <string name="pair_hint">На экране камеры телефона нажмите QR и наведите телефон на этот код. Вводить адрес и разрешать подключение не понадобится. Кнопки QR нет, если идёт запись или приложение на телефоне старое.</string>
+    <string name="pair_hint">На экране камеры телефона нажмите QR и наведите телефон на этот код. Кнопки QR нет, если идёт запись или приложение на телефоне старое.</string>
     <string name="dim">Притушить экран</string>
     <string name="dim_hint">Коснитесь экрана, чтобы вернуть изображение</string>
     <string name="recording_on_pc">Идёт запись на компьютер</string>
@@ -38,14 +38,19 @@
     <string name="mirror">Зеркально</string>
     <string name="disconnect">Отключить</string>
     <string name="connect">Подключиться</string>
-    <string name="found_phones">Найденные телефоны:</string>
-    <string name="searching">Поиск телефонов в сети…</string>
+    <string name="found_phones">Найденные телефоны</string>
+    <string name="searching">Ищу телефоны в сети…</string>
     <string name="manual_address">Или введите адрес с экрана телефона</string>
-    <string name="address_hint">например 192.168.1.23</string>
+    <string name="address_hint">192.168.1.23</string>
     <string name="permission_title">Нужен доступ к камере</string>
     <string name="permission_text">Без разрешения на камеру режим «Телефон — камера» работать не может. Разрешение на микрофон нужно для записи звука; без него видео запишется без звука.</string>
     <string name="permission_retry">Запросить снова</string>
     <string name="permission_settings">Открыть настройки</string>
     <string name="overlay_title">Надписи на видео</string>
-    <string name="overlay_hint">Подпись автора, логотип и бегущая строка поверх видео</string>
+    <string name="app_about">Телефон снимает, большой экран показывает</string>
+    <string name="theme">Тема оформления</string>
+    <string name="close">Закрыть</string>
+    <string name="back">Назад</string>
+    <string name="connect_title">Подключите телефон</string>
+    <string name="connect_hint">Откройте на нём «Телефон — камера». Телефон и планшет должны быть в одной сети Wi-Fi.</string>
 </resources>

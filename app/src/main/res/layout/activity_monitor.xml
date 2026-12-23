@@ -20,7 +20,7 @@
         android:background="@drawable/rec_frame"
         android:visibility="gone" />
 
-    <!-- Плашка записи видна всегда, даже когда остальные элементы скрыты. -->
+    <!-- Отметка записи видна всегда, даже когда остальные элементы скрыты. -->
     <TextView
         android:id="@+id/txtRec"
         android:layout_width="wrap_content"
@@ -28,272 +28,352 @@
         android:layout_gravity="top|center_horizontal"
         android:layout_marginTop="16dp"
         android:background="@drawable/rec_badge"
-        android:paddingHorizontal="14dp"
-        android:paddingVertical="4dp"
+        android:gravity="center"
+        android:paddingHorizontal="18dp"
+        android:paddingVertical="6dp"
         android:textColor="@android:color/white"
-        android:textSize="20sp"
+        android:textSize="19sp"
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <LinearLayout
+    <com.example.videostreamdevice.MaxWidthLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
         android:layout_marginHorizontal="24dp"
-        android:layout_marginTop="64dp"
+        android:layout_marginTop="66dp"
         android:gravity="center_horizontal"
+        android:maxWidth="640dp"
         android:orientation="vertical">
 
         <!-- Телефон повернули во время записи. -->
         <TextView
             android:id="@+id/txtOrientWarn"
+            style="@style/Text.Vsd"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:background="@drawable/overlay_box"
+            android:background="@drawable/panel_over"
             android:gravity="center"
-            android:maxWidth="640dp"
-            android:padding="10dp"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="11dp"
             android:text="@string/orientation_warning"
-            android:textColor="@color/warn_amber"
-            android:textSize="16sp"
+            android:textColor="?attr/vsdWarn"
             android:visibility="gone" />
 
         <!-- Пояснение с телефона: почему команда не выполнена, что случилось с записью. -->
         <TextView
             android:id="@+id/txtNotice"
+            style="@style/Text.Vsd"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:accessibilityLiveRegion="polite"
-            android:background="@drawable/overlay_box"
+            android:background="@drawable/panel_over"
             android:gravity="center"
-            android:maxWidth="640dp"
-            android:padding="10dp"
-            android:textColor="@android:color/white"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="11dp"
             android:textSize="16sp"
             android:visibility="gone" />
-    </LinearLayout>
+    </com.example.videostreamdevice.MaxWidthLayout>
 
-    <!-- Крупное предупреждение о потере связи. -->
-    <TextView
-        android:id="@+id/txtLost"
+    <!-- Крупное сообщение: подключаемся, ждём разрешения, пропала связь. -->
+    <com.example.videostreamdevice.MaxWidthLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:background="@drawable/overlay_box"
-        android:gravity="center"
-        android:padding="16dp"
-        android:textColor="@color/warn_amber"
-        android:textSize="22sp"
-        android:visibility="gone" />
+        android:layout_margin="24dp"
+        android:maxWidth="560dp">
 
-    <LinearLayout
+        <TextView
+            android:id="@+id/txtLost"
+            style="@style/Text.Vsd"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/panel_over"
+            android:gravity="center"
+            android:lineSpacingMultiplier="1.12"
+            android:paddingHorizontal="26dp"
+            android:paddingVertical="20dp"
+            android:textSize="19sp"
+            android:visibility="gone" />
+    </com.example.videostreamdevice.MaxWidthLayout>
+
+    <FrameLayout
         android:id="@+id/overlay"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:orientation="vertical"
         android:padding="12dp"
         android:visibility="gone">
 
-        <TextView
-            android:id="@+id/txtStatus"
-            android:layout_width="wrap_content"
+        <com.example.videostreamdevice.MaxWidthLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/overlay_box"
-            android:padding="8dp"
-            android:textColor="@android:color/white"
-            android:textSize="14sp" />
+            android:layout_gravity="center_horizontal"
+            android:background="@drawable/panel_over"
+            android:gravity="center_horizontal"
+            android:maxWidth="880dp"
+            android:orientation="vertical"
+            android:paddingHorizontal="12dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="6dp">
 
-        <!-- Кнопки в одну строку; на узком экране строку можно прокрутить пальцем. -->
-        <HorizontalScrollView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="end"
-            android:scrollbars="none">
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnTorch"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="wrap_content"
+            <TextView
+                android:id="@+id/txtStatus"
+                style="@style/Text.Vsd"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="12dp"
-                android:text="@string/torch"
-                android:visibility="gone"
-                app:icon="@drawable/ic_flashlight" />
+                android:layout_marginBottom="4dp"
+                android:gravity="center"
+                android:textSize="14sp" />
 
-            <!-- Увеличение камеры: касание — 1×, 2×, 4×; плавно — двумя пальцами по картинке. -->
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnZoom"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="12dp"
-                android:contentDescription="@string/zoom"
-                android:minWidth="64dp"
-                android:paddingHorizontal="16dp"
-                android:visibility="gone" />
+            <!-- Кнопки в одну строку; на узком экране — в несколько. -->
+            <com.example.videostreamdevice.WrapLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnRecord"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="12dp"
-                android:text="@string/record_start"
-                android:visibility="gone" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRecord"
+                    style="@style/Widget.Vsd.Button.Record"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="20dp"
+                    android:text="@string/record_start"
+                    android:textSize="16sp"
+                    android:visibility="gone" />
 
-            <com.google.android.material.materialswitch.MaterialSwitch
-                android:id="@+id/switchMirror"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/overlay_box"
-                android:paddingHorizontal="12dp"
-                android:text="@string/mirror"
-                android:textColor="@android:color/white" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTorch"
+                    style="@style/Widget.Vsd.Button.Tonal"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="56dp"
+                    android:text="@string/torch"
+                    android:visibility="gone"
+                    app:icon="@drawable/ic_torch" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDisconnect"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
-                android:text="@string/disconnect" />
-        </LinearLayout>
-        </HorizontalScrollView>
-    </LinearLayout>
+                <!-- Увеличение камеры: касание — 1×, 2×, 4×; плавно — двумя пальцами по картинке. -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnZoom"
+                    style="@style/Widget.Vsd.Button.Tonal"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/zoom"
+                    android:minWidth="64dp"
+                    android:minHeight="56dp"
+                    android:paddingHorizontal="16dp"
+                    android:visibility="gone" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchMirror"
+                    style="@style/Widget.Material3.CompoundButton.MaterialSwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingHorizontal="6dp"
+                    android:text="@string/mirror"
+                    android:textColor="?attr/vsdText"
+                    android:textSize="15sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDisconnect"
+                    style="@style/Widget.Vsd.Button.Tonal"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="56dp"
+                    android:text="@string/disconnect"
+                    app:icon="@drawable/ic_power" />
+            </com.example.videostreamdevice.WrapLayout>
+        </com.example.videostreamdevice.MaxWidthLayout>
+    </FrameLayout>
 
     <ScrollView
         android:id="@+id/connectPanel"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@android:color/black"
+        android:background="?attr/vsdBg"
+        android:clickable="true"
         android:fillViewport="true">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="24dp">
+            android:gravity="center"
+            android:orientation="vertical">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/mode_monitor"
-                android:textAppearance="?attr/textAppearanceHeadlineSmall" />
-
-            <TextView
-                android:id="@+id/txtConnectState"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:textColor="@color/warn_amber" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/found_phones"
-                android:textAppearance="?attr/textAppearanceTitleMedium" />
-
-            <TextView
-                android:id="@+id/txtSearching"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:alpha="0.7"
-                android:text="@string/searching" />
-
-            <LinearLayout
-                android:id="@+id/foundList"
+            <com.example.videostreamdevice.MaxWidthLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical" />
-
-            <!-- QR-код: телефон считывает его камерой, и планшет сам подключается к телефону. -->
-            <LinearLayout
-                android:id="@+id/pairPanel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="24dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:visibility="gone">
-
-                <ImageView
-                    android:id="@+id/imgPair"
-                    android:layout_width="172dp"
-                    android:layout_height="172dp"
-                    android:background="@android:color/white"
-                    android:contentDescription="@string/pair_code"
-                    android:scaleType="center" />
+                android:maxWidth="920dp"
+                android:orientation="vertical"
+                android:padding="20dp">
 
                 <LinearLayout
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="16dp"
-                    android:layout_weight="1"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/btnBack"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="-10dp"
+                        android:layout_marginEnd="4dp"
+                        android:background="@drawable/row_touch"
+                        android:contentDescription="@string/back"
+                        android:src="@drawable/ic_back"
+                        app:tint="?attr/vsdText" />
+
+                    <TextView
+                        style="@style/Text.Vsd.Title"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/connect_title" />
+                </LinearLayout>
+
+                <TextView
+                    style="@style/Text.Vsd.Note"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/connect_hint"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/txtConnectState"
+                    style="@style/Text.Vsd"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:textColor="?attr/vsdWarn" />
+
+                <!-- Два способа: рядом, а на узком экране — друг под другом (см. MonitorActivity.arrange). -->
+                <LinearLayout
+                    android:id="@+id/ways"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:baselineAligned="false"
                     android:orientation="vertical">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:id="@+id/cardPhones"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="@string/pair_title"
-                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+                        android:background="@drawable/card"
+                        android:orientation="vertical"
+                        android:padding="18dp">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                        <TextView
+                            style="@style/Text.Vsd.Head"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="10dp"
+                            android:text="@string/found_phones" />
+
+                        <TextView
+                            android:id="@+id/txtSearching"
+                            style="@style/Text.Vsd.Note"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/searching" />
+
+                        <LinearLayout
+                            android:id="@+id/foundList"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical" />
+
+                        <TextView
+                            style="@style/Text.Vsd.Head"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="16dp"
+                            android:layout_marginBottom="10dp"
+                            android:text="@string/manual_address" />
+
+                        <LinearLayout
+                            android:id="@+id/manualRow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/editHost"
+                                style="@style/Text.Vsd"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:autofillHints=""
+                                android:background="@drawable/input"
+                                android:hint="@string/address_hint"
+                                android:imeOptions="actionGo"
+                                android:inputType="text"
+                                android:maxLines="1"
+                                android:minHeight="50dp"
+                                android:paddingHorizontal="14dp"
+                                android:textColorHint="?attr/vsdDim"
+                                android:textSize="16sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnConnect"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:minHeight="58dp"
+                                android:paddingHorizontal="18dp"
+                                android:text="@string/connect" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- QR-код: телефон считывает его камерой, и планшет сам подключается к телефону. -->
+                    <LinearLayout
+                        android:id="@+id/pairPanel"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/pair_hint" />
+                        android:layout_marginTop="14dp"
+                        android:background="@drawable/card"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical"
+                        android:padding="18dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            style="@style/Text.Vsd.Head"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="12dp"
+                            android:text="@string/pair_title" />
+
+                        <ImageView
+                            android:id="@+id/imgPair"
+                            android:layout_width="200dp"
+                            android:layout_height="200dp"
+                            android:background="@drawable/qr_back"
+                            android:contentDescription="@string/pair_code"
+                            android:scaleType="center" />
+
+                        <TextView
+                            style="@style/Text.Vsd.Note"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:gravity="center"
+                            android:text="@string/pair_hint" />
+                    </LinearLayout>
                 </LinearLayout>
-            </LinearLayout>
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="24dp"
-                android:text="@string/manual_address"
-                android:textAppearance="?attr/textAppearanceTitleMedium" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <EditText
-                    android:id="@+id/editHost"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:autofillHints=""
-                    android:hint="@string/address_hint"
-                    android:imeOptions="actionGo"
-                    android:inputType="text"
-                    android:maxLines="1"
-                    android:minHeight="48dp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnConnect"
+                <TextView
+                    android:id="@+id/txtTabletInfo"
+                    style="@style/Text.Vsd.Note"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:text="@string/connect" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/txtTabletInfo"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:alpha="0.7"
-                android:textSize="12sp" />
+                    android:layout_marginTop="14dp"
+                    android:textSize="12sp" />
+            </com.example.videostreamdevice.MaxWidthLayout>
         </LinearLayout>
     </ScrollView>
 </FrameLayout>

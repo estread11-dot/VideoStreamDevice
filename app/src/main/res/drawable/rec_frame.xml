@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Рамка вокруг экрана во время записи. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="@android:color/transparent" />
-    <stroke android:width="6dp" android:color="@color/rec_red" />
+    <stroke android:width="5dp" android:color="?attr/vsdRec" />
 </shape>
