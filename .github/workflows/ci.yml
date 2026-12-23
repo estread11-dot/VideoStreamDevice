@@ -70,10 +70,12 @@ jobs:
           foreach ($link in $links) {
             $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
             $icon = ($s.IconLocation -split ',')[0]
-            if ($s.TargetPath -ne "$dir\CameraMonitor.exe" -or -not (Test-Path $icon)) { throw "Ярлык $link: программа $($s.TargetPath), значок $icon" }
+            if ($s.TargetPath -ne "$dir\CameraMonitor.exe" -or -not (Test-Path $icon)) { throw "Ярлык ${link}: программа $($s.TargetPath), значок $icon" }
             "$link — значок $icon"
           }
-          Start-Process "$dir\CameraMonitor.exe" '--server-only' -Wait
+          # Не -Wait: он ждал бы и сервер, который программа запускает.
+          $p = Start-Process "$dir\CameraMonitor.exe" '--server-only' -PassThru
+          if (-not $p.WaitForExit(60000)) { throw 'Программа запуска не закончила работу за минуту' }
           $ping = Invoke-RestMethod http://127.0.0.1:8770/api/ping
           "Программа отвечает: $($ping | ConvertTo-Json -Compress)"
           Invoke-Setup "$dir\unins000.exe" $silent
