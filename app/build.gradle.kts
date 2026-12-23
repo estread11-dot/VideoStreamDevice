@@ -49,6 +49,8 @@ dependencies {
     implementation(libs.camera.video)
     implementation(libs.camera.view)
     implementation(libs.camera.effects)
+    // QR-коды (подключение монитора). Файл — тот же, что com.google.zxing:core:3.5.0 в Maven Central.
+    implementation(files("libs/zxing-core-3.5.0.jar"))
 
     testImplementation(libs.junit)
 }

@@ -5,6 +5,7 @@
 const dgram = require('node:dgram');
 const os = require('node:os');
 const { EventEmitter } = require('node:events');
+const { parsePacket } = require('./pair');
 
 const MDNS_ADDR = '224.0.0.251';
 const MDNS_PORT = 5353;
@@ -108,7 +109,11 @@ function ipv4Interfaces() {
   return out;
 }
 
-/** События: 'change' (массив {name, host, port}). */
+/**
+ * События: 'change' (массив {name, host, port}); 'pair' ({key, host, port}) — телефон считал QR-код с экрана.
+ * Для второго отдельного порта не нужно: брандмауэр Windows пропускает к нам пакеты именно сюда, потому что отсюда мы
+ * только что спрашивали всю сеть.
+ */
 class Discovery extends EventEmitter {
   constructor() {
     super();
@@ -117,10 +122,25 @@ class Discovery extends EventEmitter {
     this.timer = null;
   }
 
+  /** Порт, на который телефон присылает пакет после QR-кода; 0 — поиск не работает. */
+  get pairPort() {
+    const s = this.sockets.find((x) => x.unicast && x.ready);
+    return s ? s.sock.address().port : 0;
+  }
+
+  /** Адреса этого компьютера в сетях, к которым он подключён. */
+  get addresses() { return ipv4Interfaces(); }
+
   get list() { return [...this.found.values()].map(({ name, host, port }) => ({ name, host, port })); }
 
-  start() {
+  /** @param quiet только слушать, ничего не спрашивая у сети (для тестов) */
+  start({ quiet = false } = {}) {
     if (this.timer) return;
+    if (quiet) {
+      this._openSocket(0, true);
+      this.timer = setInterval(() => {}, 60000);
+      return;
+    }
     // Сокет 1: порт 5353 + multicast-группа — слышит обычные mDNS-ответы.
     this._openSocket(MDNS_PORT, false);
     // Сокет 2: случайный порт, запрос с битом QU — телефон отвечает прямо нам.
@@ -182,6 +202,8 @@ class Discovery extends EventEmitter {
   }
 
   _onMessage(msg, rinfo) {
+    const pair = parsePacket(msg);
+    if (pair) { this.emit('pair', { ...pair, host: rinfo.address }); return; }
     let items;
     try { items = parseResponse(msg, rinfo.address); } catch { return; }
     let changed = false;

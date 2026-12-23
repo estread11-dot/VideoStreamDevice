@@ -63,11 +63,13 @@ class ViewerAccessTest {
     }
 
     @Test fun introductionFromTheNetworkIsNotTrusted() {
-        assertEquals(a to "Компьютер", ViewerAccess.parseHello("$a\nКомпьютер\nлишнее"))
-        assertEquals(a to "", ViewerAccess.parseHello(a))
-        assertEquals(60, ViewerAccess.parseHello("$a\n" + "я".repeat(5000))!!.second.length)
-        assertEquals(a to "Планшет", ViewerAccess.parseHello("$a\nПлан\u0000\u200Bшет\t"))
-        assertEquals(a to "Планшет (адрес 192.168.1.2), ", ViewerAccess.parseHello("$a\nПланшет» (адрес 192.168.1.2)\u2028,\u2029 «x")!!.let { it.first to it.second.dropLast(1) })
+        fun name(text: String) = ViewerAccess.parseHello("$a\n$text")!!.also { assertEquals(a, it.id) }.name
+        assertEquals(ViewerAccess.Hello(a, "Компьютер", ""), ViewerAccess.parseHello("$a\nКомпьютер"))
+        assertEquals(ViewerAccess.Hello(a, "Компьютер", "K7Q2M9XB4TPA"), ViewerAccess.parseHello("$a\nКомпьютер\nK7Q2M9XB4TPA\nлишнее"))
+        assertEquals(ViewerAccess.Hello(a, "", ""), ViewerAccess.parseHello(a))
+        assertEquals(60, name("я".repeat(5000)).length)
+        assertEquals("Планшет", name("План\u0000\u200Bшет\t"))
+        assertEquals("Планшет (адрес 192.168.1.2), x", name("Планшет» (адрес 192.168.1.2)\u2028,\u2029 «x"))
         for (bad in listOf("", "\nимя", "короткий", "номер с пробелом", "x".repeat(65), "../../etc/passwd")) assertNull(bad, ViewerAccess.parseHello(bad))
     }
 }

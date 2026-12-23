@@ -107,6 +107,20 @@
                 android:textSize="16sp"
                 android:visibility="gone" />
 
+            <!-- Подключить монитор: навести телефон на QR-код с его экрана. -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnQr"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:contentDescription="@string/scan"
+                android:minWidth="64dp"
+                android:paddingHorizontal="16dp"
+                android:text="@string/scan_short"
+                android:visibility="gone"
+                app:icon="@drawable/ic_qr" />
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnDim"
                 style="@style/Widget.Material3.Button.TonalButton"
@@ -207,6 +221,51 @@
                 android:text="@string/record_start"
                 android:textSize="20sp" />
         </LinearLayout>
+    </LinearLayout>
+
+    <!-- Поиск QR-кода монитора: картинка с камеры, рамка и подсказка; остальные кнопки спрятаны. -->
+    <LinearLayout
+        android:id="@+id/scanPanel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <View
+                android:layout_width="190dp"
+                android:layout_height="190dp"
+                android:layout_gravity="center"
+                android:background="@drawable/scan_frame" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/txtScan"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:background="@drawable/overlay_box"
+            android:gravity="center"
+            android:maxWidth="560dp"
+            android:padding="12dp"
+            android:text="@string/scan_hint"
+            android:textColor="@android:color/white"
+            android:textSize="16sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnScanCancel"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minWidth="160dp"
+            android:text="@string/cancel" />
     </LinearLayout>
 
     <!-- «Притушенный» экран: съёмка идёт, а экран почти не тратит заряд и не греет телефон. -->

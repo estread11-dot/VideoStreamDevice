@@ -33,6 +33,7 @@ import androidx.core.widget.doAfterTextChanged
 import com.example.videostreamdevice.databinding.ActivityMonitorBinding
 import com.google.android.material.button.MaterialButton
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
@@ -145,6 +146,7 @@ class MonitorActivity : AppCompatActivity() {
             }
         })
 
+        pairListener = PairListener { key, phoneHost, port -> main.post { onPhoneCalls(key, phoneHost, port) } }
         binding.txtTabletInfo.text = "Это устройство: ${deviceName(this)}, Android ${Build.VERSION.RELEASE}"
         updateUi()
     }
@@ -165,6 +167,7 @@ class MonitorActivity : AppCompatActivity() {
             },
             onLost = { name -> found.remove(name); renderFound() },
         )
+        pairListener.start()
         // Если до сворачивания были подключены — подключаемся снова.
         host?.let { if (client == null) startClient(it) }
         main.post(ticker)
@@ -172,6 +175,7 @@ class MonitorActivity : AppCompatActivity() {
 
     override fun onStop() {
         nsd.stopDiscovery()
+        pairListener.stop()
         found.clear()
         renderFound()
         stopClient()
@@ -181,6 +185,7 @@ class MonitorActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        pairIo.shutdown()
         chimes.release()
         super.onDestroy()
     }
@@ -200,17 +205,18 @@ class MonitorActivity : AppCompatActivity() {
         connect(h)
     }
 
-    private fun connect(h: String) {
+    private fun connect(h: String, port: Int = Protocol.PORT, key: String = "") {
         prefs.edit { putString(KEY_HOST, h) }
         binding.editHost.setText(h)
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(binding.editHost.windowToken, 0)
         host = h
         autoConnect = false
-        startClient(h)
+        startClient(h, port, key)
     }
 
-    private fun startClient(h: String) {
+    /** @param key ключ из нашего QR-кода, если телефон его считал */
+    private fun startClient(h: String, port: Int = Protocol.PORT, key: String = "") {
         stopClient()
         hasFrame = false
         lastStatus = null
@@ -220,7 +226,7 @@ class MonitorActivity : AppCompatActivity() {
         newest.set(null)
         binding.streamView.clear()
         val gen = ++clientGen // колбэки от старых клиентов игнорируются
-        val c = StreamClient(h, Protocol.PORT, hello(), object : StreamClient.Callback {
+        val c = StreamClient(h, port, hello(key), object : StreamClient.Callback {
             override fun onState(state: StreamClient.State, detail: String) {
                 main.post { if (gen == clientGen) onClientState(state, detail) }
             }
@@ -245,9 +251,44 @@ class MonitorActivity : AppCompatActivity() {
     }
 
     /** Как это устройство представляется телефону: номер придумываем один раз, название — то же, что внизу экрана подключения. */
-    private fun hello(): String {
+    private fun hello(key: String): String {
         val id = prefs.getString(KEY_ID, null) ?: UUID.randomUUID().toString().also { prefs.edit { putString(KEY_ID, it) } }
-        return "$id\n${deviceName(this)}"
+        return "$id\n${deviceName(this)}" + if (key.isEmpty()) "" else "\n$key"
+    }
+
+    // ---------------- Подключение по QR-коду (см. QrPair) ----------------
+
+    private lateinit var pairListener: PairListener
+    /** Ключ из кода на экране: одноразовый, после подключения меняется. */
+    private var pairKey = QrPair.newKey()
+    /** Что сейчас нарисовано; пусто — планшет не в сети, показывать нечего. */
+    @Volatile private var pairText = ""
+    private var pairAt = 0L
+    private val pairIo = Executors.newSingleThreadExecutor()
+
+    /** Раз в 2 с, пока открыт экран подключения: сеть могла смениться. */
+    private fun refreshPair(now: Long) {
+        if (client != null || now - pairAt < 2000) return
+        pairAt = now
+        val key = pairKey
+        val port = pairListener.port
+        val size = binding.imgPair.layoutParams.width
+        pairIo.execute {
+            val hosts = NetUtils.localIpv4Addresses()
+            val text = if (port == 0 || hosts.isEmpty()) "" else QrPair.text(key, port, hosts)
+            if (text == pairText) return@execute
+            val picture = if (text.isEmpty()) null else qrBitmap(text, size)
+            pairText = text
+            main.post {
+                binding.imgPair.setImageBitmap(picture)
+                binding.pairPanel.isVisible = picture != null
+            }
+        }
+    }
+
+    /** Телефон считал код с экрана. Приглашение он повторяет, пока мы не подключимся. */
+    private fun onPhoneCalls(key: String, phoneHost: String, port: Int) {
+        if (key == pairKey && client == null) connect(phoneHost, port, key)
     }
 
     private var clientGen = 0
@@ -280,6 +321,7 @@ class MonitorActivity : AppCompatActivity() {
         state = s
         stateDetail = detail
         if (s == StreamClient.State.CONNECTED) {
+            pairKey = QrPair.newKey()
             flagsBeforeLoss = 0
         } else {
             lastStatus?.let { flagsBeforeLoss = it.flags }
@@ -389,6 +431,7 @@ class MonitorActivity : AppCompatActivity() {
                 framesInWindow = 0
                 fpsWindowStart = now
             }
+            refreshPair(now)
             updateUi()
             main.postDelayed(this, 250)
         }

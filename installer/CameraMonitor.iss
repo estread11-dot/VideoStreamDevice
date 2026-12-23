@@ -31,6 +31,8 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
+; Сразу после установки проводник перечитывает значки: иначе на рабочем столе ещё долго виден значок прежней версии.
+ChangesAssociations=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -53,8 +55,8 @@ Source: "{#Stage}\app\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubd
 Source: "{#Stage}\node\*"; DestDir: "{app}\node"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Монитор камеры"; Filename: "{app}\CameraMonitor.exe"; Comment: "Живое изображение с камеры телефона"
-Name: "{autodesktop}\Монитор камеры"; Filename: "{app}\CameraMonitor.exe"; Comment: "Живое изображение с камеры телефона"; Tasks: desktopicon
+Name: "{autoprograms}\Монитор камеры"; Filename: "{app}\CameraMonitor.exe"; IconFilename: "{app}\app\public\icon.ico"; Comment: "Живое изображение с камеры телефона"
+Name: "{autodesktop}\Монитор камеры"; Filename: "{app}\CameraMonitor.exe"; IconFilename: "{app}\app\public\icon.ico"; Comment: "Живое изображение с камеры телефона"; Tasks: desktopicon
 
 [Run]
 Filename: "{code:WingetPath}"; Parameters: "install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements"; StatusMsg: "Устанавливается FFmpeg (может занять несколько минут)…"; Tasks: ffmpeg; Flags: waituntilterminated

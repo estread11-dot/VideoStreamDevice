@@ -16,7 +16,11 @@ const ctx = canvas.getContext('2d');
 const ui = {
   connect: $('connect'), connectState: $('connectState'), phones: $('phones'), searching: $('searching'),
   manual: $('manual'), host: $('host'), about: $('about'),
-  bar: $('bar'), statusText: $('statusText'), phoneInfo: $('phoneInfo'), mirror: $('mirror'), btnFull: $('btnFull'), btnDisconnect: $('btnDisconnect'),
+  statusLine: $('status'), statusText: $('statusText'), btnTheme: $('btnTheme'), themeMenu: $('themeMenu'),
+  btnSide: $('btnSide'), btnFull: $('btnFull'), btnExitFull: $('btnExitFull'), btnDisconnect: $('btnDisconnect'),
+  stage: $('stage'), side: $('side'), mirror: $('mirror'), recTime: $('recTime'), recStats: $('recStats'),
+  phoneInfo: $('phoneInfo'), phoneBattery: $('phoneBattery'), phoneCharge: $('phoneCharge'), phoneChargeBar: $('phoneChargeBar'),
+  phoneSpace: $('phoneSpace'), phoneMinutes: $('phoneMinutes'), phoneHot: $('phoneHot'),
   zoomGroup: $('zoomGroup'), zoomOut: $('zoomOut'), zoomValue: $('zoomValue'), zoomIn: $('zoomIn'),
   btnTorch: $('btnTorch'), recGroup: $('recGroup'), btnRec: $('btnRec'),
   destButtons: [...document.querySelectorAll('[data-dest]')],
@@ -27,6 +31,7 @@ const ui = {
   qualityButtons: [...document.querySelectorAll('[data-quality]')],
   codecButtons: [...document.querySelectorAll('[data-codec]')],
   recFrame: $('recFrame'), recBadge: $('recBadge'), orientWarn: $('orientWarn'), notice: $('notice'),
+  pairBox: $('pairBox'), pairCode: $('pairCode'), pairPath: $('pairPath'),
   messages: $('messages'), messagesHome: $('messagesHome'), reports: $('reports'), btnReleases: $('btnReleases'),
   toast: $('toast'), toastText: $('toastText'), toastShow: $('toastShow'), toastClose: $('toastClose'),
 };
@@ -40,6 +45,8 @@ const st = {
   interrupted: false,     // программа пропала посреди записи на компьютер
   link: 'idle', detail: '', host: '',
   closed: false,          // телефон в сети, но экран камеры на нём закрыт
+  met: false,             // с этим телефоном связь уже была
+  about: '',              // компьютер и версия программы — для нижней строки экрана подключения
   status: null,
   phone: null,            // заряд, место, увеличение (телефон с приложением 0.8+)
   phoneRecording: false,  // перед обрывом связи телефон записывал в свою память
@@ -132,11 +139,11 @@ function send(obj) { if (st.ws && st.ws.readyState === 1) st.ws.send(JSON.string
 function onJson(m) {
   switch (m.type) {
     case 'hello':
-      st.link = m.state; st.detail = m.detail; st.host = m.host || ''; st.closed = !!m.closed;
+      st.link = m.state; st.detail = m.detail; st.host = m.host || ''; st.closed = !!m.closed; st.met = !!m.met;
       st.status = m.status;
       renderPhones(m.phones || []);
       if (!ui.host.value) ui.host.value = m.lastHost || '';
-      ui.about.textContent = `Компьютер: ${m.computer} · версия ${m.version}`;
+      st.about = `Компьютер ${m.computer} · версия ${m.version}`;
       if (m.state === 'idle') clearPicture();
       // Запуск с рабочего стола (или программа запустилась снова после сбоя): сразу подключаемся к последнему телефону.
       if ((!st.autoConnectTried || st.wasLinked) && m.state === 'idle' && m.lastHost) connect(m.lastHost);
@@ -148,7 +155,7 @@ function onJson(m) {
       if (m.state === 'reconnecting' && st.status) {
         st.phoneRecording = (st.status.flags & (F.RECORDING | F.SAVING)) === F.RECORDING;
       } else if (m.state !== 'reconnecting') st.phoneRecording = false;
-      st.link = m.state; st.detail = m.detail; st.host = m.host || st.host; st.closed = !!m.closed;
+      st.link = m.state; st.detail = m.detail; st.host = m.host || st.host; st.closed = !!m.closed; st.met = !!m.met;
       if (m.state !== 'connected') { st.status = null; st.phone = null; st.otherPcAt = 0; }
       if (m.state === 'idle') clearPicture();
       break;
@@ -157,6 +164,9 @@ function onJson(m) {
       break;
     case 'pc':
       onPcState(m);
+      break;
+    case 'pair':
+      renderPairCode(m.text);
       break;
     case 'phones':
       renderPhones(m.list);
@@ -267,22 +277,39 @@ function resizeCanvas() {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 }
 
+/** Углы картинки в окне скруглены (в записи — нет); во весь экран она занимает всё место и углы прямые. */
+const PICTURE_RADIUS = 14;
+
 function draw() {
   resizeCanvas();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
   const b = st.bitmap;
-  if (!b) return;
+  if (!b) { framePicture(canvas.width, canvas.height); return; }
   const sideways = st.rotation % 180 !== 0;
   const cw = sideways ? b.height : b.width;
   const ch = sideways ? b.width : b.height;
   const s = Math.min(canvas.width / cw, canvas.height / ch); // вписать целиком, пропорции сохраняются
+  framePicture(cw * s, ch * s);
+  ctx.save();
   ctx.imageSmoothingQuality = 'high';
   ctx.translate(canvas.width / 2, canvas.height / 2);
+  if (!document.fullscreenElement) {
+    ctx.beginPath();
+    ctx.roundRect(-cw * s / 2, -ch * s / 2, cw * s, ch * s, PICTURE_RADIUS * (window.devicePixelRatio || 1));
+    ctx.clip();
+  }
   if (ui.mirror.checked) ctx.scale(-1, 1); // зеркало — только при показе, в запись не попадает
   ctx.rotate(st.rotation * Math.PI / 180);
   ctx.drawImage(b, -b.width * s / 2, -b.height * s / 2, b.width * s, b.height * s);
+  ctx.restore();
+}
+
+/** Сообщает странице, где на ней края картинки (w и h — её размер на холсте): по ним стоят рамка и отметка записи. */
+function framePicture(w, h) {
+  const dpr = window.devicePixelRatio || 1;
+  const box = { x: (canvas.width - w) / 2 / dpr + (canvas.offsetLeft || 0), y: (canvas.height - h) / 2 / dpr + (canvas.offsetTop || 0), w: w / dpr, h: h / dpr };
+  for (const [name, value] of Object.entries(box)) ui.stage.style.setProperty(`--${name}`, `${value.toFixed(1)}px`);
 }
 
 function fmt(ms) {
@@ -292,7 +319,7 @@ function fmt(ms) {
 }
 
 /** «95 мин», «21 ч» */
-const inHours = (min) => (min < 120 ? `${min} мин` : `${Math.floor(min / 60)} ч`);
+const inHours = (min) => (min < 120 ? `${min}\u00a0мин` : `${Math.floor(min / 60)}\u00a0ч`);
 /** «2,5×» */
 const zoomText = (zoom100) => `${(Math.round(zoom100 / 10) / 10).toLocaleString('ru-RU')}×`;
 
@@ -332,17 +359,41 @@ function renderReports() {
   }));
 }
 
+/** QR-код, по которому телефон сам зовёт этот компьютер (см. lib/pair.js). */
+function renderPairCode(text) {
+  const grid = text ? qrCode.matrix(text) : null;
+  ui.pairBox.hidden = !grid;
+  if (!grid) return;
+  const size = grid.length + 8; // вместе с белым полем
+  ui.pairCode.setAttribute('viewBox', `0 0 ${size} ${size}`);
+  ui.pairPath.setAttribute('d', qrCode.outline(grid));
+}
+
+/** Значок из index.html (символ i-…). */
+function icon(name, extra = '') {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('class', `i ${extra}`.trim());
+  const use = document.createElementNS(NS, 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
 function renderPhones(list) {
   ui.phones.replaceChildren();
   ui.searching.hidden = list.length > 0;
   for (const p of list) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = p.name;
+    const address = p.port === 8765 ? p.host : `${p.host}:${p.port}`;
+    const text = document.createElement('span');
+    text.textContent = p.name;
     const small = document.createElement('small');
-    small.textContent = p.port === 8765 ? p.host : `${p.host}:${p.port}`;
-    b.append(small);
-    b.onclick = () => connect(small.textContent);
+    small.textContent = address;
+    text.append(small);
+    b.append(icon('phone'), text, icon('next', 'next'));
+    b.onclick = () => connect(address);
     ui.phones.append(b);
   }
 }
@@ -374,16 +425,29 @@ function recState() {
 function badgeText(rs) {
   const elapsed = fmt(st.pc.startedAt ? Date.now() - st.pc.startedAt : 0);
   switch (rs) {
-    case 'phone-starting': case 'pc-starting': return '● ЗАПУСК ЗАПИСИ…';
-    case 'phone-recording': return `● ЗАПИСЬ НА ТЕЛЕФОН ${fmt(st.status.recordingMs)}`;
-    case 'phone-saving': return 'СОХРАНЕНИЕ НА ТЕЛЕФОНЕ…';
-    case 'pc-recording': return st.pc.linkLost ? `● НЕТ СВЯЗИ С ТЕЛЕФОНОМ ${elapsed}` : `● ЗАПИСЬ НА КОМПЬЮТЕР ${elapsed}`;
+    case 'phone-starting': case 'pc-starting': return 'Запуск записи…';
+    case 'phone-recording': return `Запись на телефон ${fmt(st.status.recordingMs)}`;
+    case 'phone-saving': return 'Сохранение на телефоне…';
+    case 'pc-recording': return st.pc.linkLost ? `Нет связи с телефоном ${elapsed}` : `Запись на компьютер ${elapsed}`;
     case 'pc-saving':
-      if (st.pc.phase === 'receiving') return 'ПРИНИМАЮ ОСТАТОК С ТЕЛЕФОНА…';
-      return 'СОХРАНЕНИЕ ФАЙЛА…' + (st.pc.progress > 0 ? ` ${Math.floor(st.pc.progress * 100)} %` : '');
-    case 'other-pc': return '● ЗАПИСЬ НА ДРУГОЙ КОМПЬЮТЕР';
+      if (st.pc.phase === 'receiving') return 'Принимаю остаток с телефона…';
+      return 'Сохранение файла…' + (st.pc.progress > 0 ? ` ${Math.floor(st.pc.progress * 100)} %` : '');
+    case 'other-pc': return 'Запись на другой компьютер';
     default: return '';
   }
+}
+
+/** Подробности идущей записи — мелким текстом под временем. */
+function statsText(rs) {
+  if (rs === 'phone-recording') return 'в память телефона';
+  const s = st.pc.stats;
+  if (rs !== 'pc-recording' || !s) return '';
+  return [
+    s.width ? `${Math.max(s.width, s.height)}×${Math.min(s.width, s.height)}\u00a0${s.codec === 'hevc' ? 'H.265' : 'H.264'}` : '',
+    s.fps ? `${s.fps}\u00a0к/с` : '', s.audio ? 'со\u00a0звуком' : 'без\u00a0звука', s.megabytes ? `${s.megabytes}\u00a0МБ` : '',
+    s.fps && s.fps < 20 ? 'мало кадров: слабый Wi‑Fi или мало света, видео будет дёрганым' : '',
+    s.backlogMb > 100 ? 'компьютер не успевает записывать видео' : '',
+  ].filter(Boolean).join(' · ');
 }
 
 /** Что сообщить поверх картинки, пока связи с телефоном нет. */
@@ -406,9 +470,13 @@ function render() {
   const now = performance.now();
   if (now - st.fpsAt >= 1000) { st.fps = st.frames; st.frames = 0; st.fpsAt = now; }
 
-  const active = st.link !== 'idle';
+  // Телефон ещё ни разу не ответил (его адрес мог смениться): список телефонов и QR-код остаются на виду.
+  const seeking = !st.met && (st.link === 'connecting' || st.link === 'reconnecting');
+  const active = st.link !== 'idle' && !seeking;
   ui.connect.hidden = active && st.serverOk;
+  ui.connectState.classList.toggle('busy', st.serverOk && seeking);
   document.body.classList.toggle('no-phone', !ui.connect.hidden);
+  ui.stage.hidden = ui.side.hidden = !ui.connect.hidden;
   const home = ui.connect.hidden ? document.body : ui.messagesHome;
   if (ui.messages.parentNode !== home) home.append(ui.messages);
   if (!st.serverOk) {
@@ -431,18 +499,23 @@ function render() {
   const lost = rs === 'pc-recording' && !!st.pc.linkLost;
   ui.recBadge.hidden = !badge;
   ui.recBadge.textContent = badge;
+  const filming = rs === 'phone-recording' || rs === 'pc-recording';
   ui.recBadge.classList.toggle('lost', lost);
-  ui.recFrame.hidden = !(rs === 'phone-recording' || rs === 'pc-recording');
+  ui.recBadge.classList.toggle('live', filming);
+  ui.recFrame.hidden = !filming;
   ui.recFrame.classList.toggle('lost', lost);
   ui.orientWarn.hidden = !hasFlag(F.ORIENTATION_MISMATCH);
-  document.title = (rs === 'phone-recording' || rs === 'pc-recording') ? `${badge} — Монитор камеры` : 'Монитор камеры';
+  ui.recTime.hidden = !filming;
+  if (filming) ui.recTime.textContent = fmt(rs === 'phone-recording' ? status.recordingMs : Date.now() - st.pc.startedAt);
+  const stats = statsText(rs);
+  ui.recStats.hidden = !stats;
+  ui.recStats.textContent = stats;
+  document.title = filming ? `● ${badge} — Монитор камеры` : 'Монитор камеры';
 
-  ui.bar.hidden = !active || !st.serverOk;
   const stale = st.hasFrame && now - st.lastFrameAt > 1500;
   let notice = '';
   if (active && st.serverOk) {
-    if (st.link === 'connecting') notice = `Подключение к ${st.host}…`;
-    else if (st.link === 'approval' || st.link === 'refused') notice = st.detail;
+    if (st.link === 'approval' || st.link === 'refused') notice = st.detail;
     else if (st.link === 'reconnecting') notice = lostText();
     else if (!st.hasFrame || st.lastFrameAt < st.connectedAt) notice = 'Подключено. Ожидание изображения с камеры…';
     else if (stale) notice = `Изображение не обновляется ${Math.floor((now - st.lastFrameAt) / 1000)} с…`;
@@ -450,13 +523,14 @@ function render() {
   }
   ui.notice.hidden = !notice;
   ui.notice.textContent = notice;
+  // Крутящийся кружок — пока чего-то ждём (связи, разрешения, первой картинки).
+  ui.notice.classList.toggle('busy', st.link !== 'refused' && (st.link !== 'connected' || !st.hasFrame || st.lastFrameAt < st.connectedAt));
 
   // Управление: подсветка и запись (если телефон версии 0.2+).
   const remote = hasFlag(F.REMOTE);
   ui.oldPhone.hidden = !(st.link === 'connected' && status && !remote);
   ui.btnTorch.hidden = !(remote && hasFlag(F.HAS_FLASH));
-  ui.btnTorch.classList.toggle('on', hasFlag(F.TORCH));
-  ui.btnTorch.querySelector('span').textContent = hasFlag(F.TORCH) ? 'Подсветка вкл.' : 'Подсветка';
+  ui.btnTorch.setAttribute('aria-checked', String(hasFlag(F.TORCH)));
   const zoomable = canZoom();
   ui.zoomGroup.hidden = !(remote && zoomable);
   if (zoomable) {
@@ -475,38 +549,28 @@ function render() {
   ui.btnRec.classList.toggle('active', busy);
   switch (rs) {
     case 'phone-starting': case 'pc-starting': ui.btnRec.textContent = 'Запуск… (отменить)'; ui.btnRec.disabled = false; break;
-    case 'phone-recording': case 'pc-recording': ui.btnRec.textContent = '■ Остановить запись'; ui.btnRec.disabled = false; break;
+    case 'phone-recording': case 'pc-recording': ui.btnRec.textContent = 'Остановить запись'; ui.btnRec.disabled = false; break;
     case 'phone-saving': case 'pc-saving': ui.btnRec.textContent = 'Сохранение…'; ui.btnRec.disabled = true; break;
     case 'other-pc': ui.btnRec.textContent = 'Пишет другой компьютер'; ui.btnRec.disabled = true; break;
-    default: ui.btnRec.textContent = dest === 'pc' ? '● Записать на компьютер' : '● Записать на телефон'; ui.btnRec.disabled = !ready;
+    default: ui.btnRec.textContent = dest === 'pc' ? 'Записать на компьютер' : 'Записать на телефон'; ui.btnRec.disabled = !ready;
   }
   // Где окажется видео — видно всегда, а не только при записи на компьютер.
   const toPc = st.pc.state !== 'idle' || (dest === 'pc' && !rs.startsWith('phone') && rs !== 'other-pc');
   ui.pcPanel.hidden = !(remote || st.pc.state !== 'idle');
   ui.pcOnly.hidden = !toPc;
-  if (toPc) ui.destInfo.textContent = 'Видео сохранится на компьютере, в папке:';
+  if (toPc) ui.destInfo.textContent = 'Видео сохранится в папке:';
   else if (rs === 'other-pc') ui.destInfo.textContent = 'Телефон сейчас передаёт запись на другой компьютер. Новую можно начать, когда она закончится.';
   else ui.destInfo.textContent = 'Видео сохранится в телефоне: Галерея → Альбомы → VideoStreamDevice (папка «Фильмы/VideoStreamDevice»).';
   ui.pcDir.textContent = st.pc.dir || '';
   const disk = st.pc.disk;
-  ui.pcDisk.textContent = disk ? `места на ≈ ${inHours(disk.minutes)} записи` : '';
+  ui.pcDisk.textContent = disk ? `На диске хватит на\u00a0≈\u00a0${inHours(disk.minutes)}.` : '';
   ui.pcDisk.classList.toggle('low', !!disk && disk.minutes < 10);
   const ff = st.pc.ffmpeg;
-  if (ff && ff.ok === false) {
-    ui.pcFfmpeg.textContent = `⚠ ${ff.error || 'FFmpeg не найден.'}`;
-    ui.btnFfmpeg.hidden = false;
-  } else {
-    ui.pcFfmpeg.textContent = ff && ff.ok ? `FFmpeg ${ff.version}` : '';
-    ui.btnFfmpeg.hidden = true;
-  }
-  if (rs === 'pc-recording' && st.pc.stats) {
-    const s = st.pc.stats;
-    const what = s.width ? ` · ${Math.max(s.width, s.height)}×${Math.min(s.width, s.height)} ${s.codec === 'hevc' ? 'H.265' : 'H.264'}` : '';
-    ui.pcFfmpeg.textContent = `Записано ${fmt(s.seconds * 1000)}` + what + (s.fps ? ` · ${s.fps} к/с` : '') +
-      ` · ${s.audio ? 'со звуком' : 'без звука'}` + (s.megabytes ? ` · ${s.megabytes} МБ` : '') +
-      (s.fps && s.fps < 20 ? ' · мало кадров: слабый Wi-Fi или мало света (видео будет дёрганым)' : '') +
-      (s.backlogMb > 100 ? ' · компьютер не успевает записывать видео' : '');
-  }
+  const noFfmpeg = !!ff && ff.ok === false;
+  ui.pcFfmpeg.hidden = ui.btnFfmpeg.hidden = !noFfmpeg;
+  ui.pcFfmpeg.textContent = noFfmpeg ? `Записать на компьютер не получится: ${ff.error || 'FFmpeg не найден.'}` : '';
+  const ffVersion = ff && ff.ok ? (/^\d+(\.\d+)*/.exec(ff.version) || [ff.version])[0] : '';
+  ui.about.textContent = st.about + (ffVersion ? ` · FFmpeg ${ffVersion}` : '');
 
   // Качество и сжатие записи на компьютер: телефон с приложением 0.6+ сжимает видео сам.
   const canVideo = hasFlag(F.H264);
@@ -525,7 +589,7 @@ function render() {
     b.setAttribute('aria-checked', String(b.dataset.codec === shownCodec));
     b.disabled = busy;
   }
-  ui.pcSize.textContent = `≈ ${MB_PER_MIN[shownCodec][shownQuality]} МБ за минуту`;
+  ui.pcSize.textContent = canVideo ? `≈ ${MB_PER_MIN[shownCodec][shownQuality]} МБ в минуту.` : '';
   let hint = '';
   if (showOpts && !canVideo) {
     hint = 'Приложение на телефоне старой версии: запись на компьютер идёт в 720p. Для Full HD и H.265 обновите его до версии 0.6.';
@@ -540,7 +604,7 @@ function render() {
 
   const parts = [];
   if (st.link === 'connected') {
-    parts.push(`● Связь: ${st.host}`, `${st.fps} к/с`);
+    parts.push(`Связь: ${st.host}`, `${st.fps} к/с`);
     if (status && status.rttMs >= 0) parts.push(`задержка ≈ ${status.rttMs} мс`);
     if (st.hasFrame && st.bitmap) {
       const landscape = (st.rotation % 180 === 0) ? st.bitmap.width > st.bitmap.height : st.bitmap.height > st.bitmap.width;
@@ -550,11 +614,15 @@ function render() {
       if ((status.flags & F.AUDIO) === 0) parts.push('без звука');
       if ((status.flags & F.FALLBACK) !== 0) parts.push('резервный режим камеры');
     }
-  } else if (st.link === 'connecting') parts.push(`○ Подключение: ${st.host}`);
-  else if (st.link === 'approval') parts.push(`○ Ждёт разрешения на телефоне: ${st.host}`);
-  else if (st.link === 'refused') parts.push(`○ Подключение отклонено: ${st.host}`);
-  else if (st.link === 'reconnecting') parts.push(`○ Переподключение: ${st.host}`);
+  } else if (st.link === 'connecting') parts.push(`Подключение: ${st.host}`);
+  else if (st.link === 'approval') parts.push(`Ждёт разрешения на телефоне: ${st.host}`);
+  else if (st.link === 'refused') parts.push(`Подключение отклонено: ${st.host}`);
+  else if (st.link === 'reconnecting') parts.push(`Переподключение: ${st.host}`);
+  else parts.push(st.serverOk ? 'Телефон не подключён' : 'Нет связи с программой');
   ui.statusText.textContent = parts.join('  •  ');
+  // Кружок перед строкой: зелёный — связь есть, жёлтый — ждём.
+  ui.statusLine.classList.toggle('ok', st.link === 'connected');
+  ui.statusLine.classList.toggle('wait', ['connecting', 'approval', 'reconnecting'].includes(st.link));
   renderPhoneInfo();
   // Телефон давно пропал, а окно осталось открытым — экрану незачем гореть всю ночь.
   keepScreenOn(st.serverOk && st.link !== 'idle' && st.hasFrame && now - st.lastFrameAt < 5 * 60000);
@@ -563,15 +631,16 @@ function render() {
 
 /** Заряд и место в телефоне; если чего-то осталось мало, строка жёлтая — чтобы заметить до того, как запись прервётся. */
 function renderPhoneInfo() {
-  const p = st.phone;
-  const parts = [];
-  if (p && p.battery >= 0) parts.push(`заряд ${p.battery} %${p.charging ? ' (заряжается)' : ''}`);
-  if (p && p.recordMinutes >= 0) parts.push(`места на ≈ ${inHours(p.recordMinutes)}`);
-  if (p && p.hot) parts.push('телефон перегревается');
-  ui.phoneInfo.hidden = !parts.length;
-  if (!parts.length) return;
-  ui.phoneInfo.textContent = `Телефон: ${parts.join(', ')}`;
-  ui.phoneInfo.classList.toggle('low', !!p.hot || (p.battery >= 0 && p.battery <= 15 && !p.charging) || (p.recordMinutes >= 0 && p.recordMinutes < 10));
+  const p = st.phone || { battery: -1, recordMinutes: -1 };
+  ui.phoneBattery.hidden = !(p.battery >= 0);
+  ui.phoneCharge.textContent = `${p.battery} %${p.charging ? ' ⚡' : ''}`;
+  ui.phoneChargeBar.style.width = `${p.battery}%`;
+  ui.phoneBattery.classList.toggle('low', p.battery <= 15 && !p.charging);
+  ui.phoneSpace.hidden = !(p.recordMinutes >= 0);
+  ui.phoneMinutes.textContent = `≈\u00a0${inHours(p.recordMinutes)}`;
+  ui.phoneSpace.classList.toggle('low', p.recordMinutes < 10);
+  ui.phoneHot.hidden = !p.hot;
+  ui.phoneInfo.hidden = ui.phoneBattery.hidden && ui.phoneSpace.hidden && !p.hot;
 }
 
 /** Пока видно картинку с камеры, экран компьютера не гаснет. */
@@ -696,19 +765,61 @@ function toggleFullscreen() {
   else document.documentElement.requestFullscreen().catch(() => {});
 }
 ui.btnFull.onclick = toggleFullscreen;
+ui.btnExitFull.onclick = toggleFullscreen;
 canvas.addEventListener('dblclick', toggleFullscreen);
 document.addEventListener('fullscreenchange', () => {
-  ui.btnFull.textContent = document.fullscreenElement ? 'Выйти из полноэкранного' : 'Во весь экран';
+  document.body.classList.toggle('fs', !!document.fullscreenElement);
+  wake();
+  requestAnimationFrame(draw);
+});
+
+/** Спрятать панель управления, чтобы картинка была больше; клавиши при этом действуют. */
+function toggleSide(wide = !document.body.classList.contains('wide')) {
+  document.body.classList.toggle('wide', wide);
+  storageSet('wide', wide ? '1' : '0');
+}
+ui.btnSide.onclick = () => toggleSide();
+if (storageGet('wide', '0') === '1') toggleSide(true);
+
+// ---------------- Темы ----------------
+
+for (const t of theme.LIST) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.dataset.theme = t.id; // образец нарисован цветами своей темы
+  b.setAttribute('role', 'menuitemradio');
+  const name = document.createElement('b');
+  name.textContent = t.name;
+  const kind = document.createElement('small');
+  kind.textContent = t.kind;
+  name.append(kind);
+  const dots = document.createElement('span');
+  dots.className = 'dots';
+  dots.append(...[1, 2, 3].map(() => document.createElement('i')));
+  b.append(name, dots);
+  b.onclick = () => { theme.choose(t.id); showThemes(true); };
+  ui.themeMenu.append(b);
+}
+
+function showThemes(open) {
+  ui.themeMenu.hidden = !open;
+  ui.btnTheme.setAttribute('aria-expanded', String(open));
+  for (const b of ui.themeMenu.children) b.setAttribute('aria-checked', String(b.dataset.theme === theme.current));
+}
+ui.btnTheme.onclick = () => showThemes(ui.themeMenu.hidden);
+document.addEventListener('pointerdown', (e) => {
+  if (!ui.themeMenu.hidden && !ui.themeMenu.contains(e.target) && !ui.btnTheme.contains(e.target)) showThemes(false);
 });
 
 // Клавиши (в русской и английской раскладке): M — зеркало, F — во весь экран,
-// L — подсветка, R — начать/остановить запись, + − 0 — увеличение камеры.
+// L — подсветка, R — начать/остановить запись, P — панель, + − 0 — увеличение камеры.
 document.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement && e.target.type === 'text') return;
   // В панели надписей клавиши нужны для ввода текста и ползунков.
   if (e.target instanceof Element && e.target.closest('#ovPanel, textarea')) return;
   if (e.ctrlKey || e.altKey || e.metaKey) return;
   const k = e.code;
+  if (k === 'Escape' && !ui.themeMenu.hidden) { showThemes(false); return; }
   if (k === 'Equal' || k === 'NumpadAdd') { zoomBy(ZOOM_STEP); return; }
   if (k === 'Minus' || k === 'NumpadSubtract') { zoomBy(1 / ZOOM_STEP); return; }
   if (e.repeat) return;
@@ -717,18 +828,18 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'KeyF') toggleFullscreen();
   else if (k === 'KeyL') toggleTorch();
   else if (k === 'KeyR') toggleRecording();
+  else if (k === 'KeyP') toggleSide();
 });
 
-// Панель и курсор прячутся, если мышь не двигается 3 с.
+// Во весь экран панель и курсор прячутся, если мышь не двигается 3 с.
 let idleTimer = null;
 function wake() {
-  ui.bar.classList.remove('faded');
-  document.body.classList.remove('idle-cursor');
+  document.body.classList.remove('idle');
   clearTimeout(idleTimer);
+  if (!document.fullscreenElement) return;
   idleTimer = setTimeout(() => {
-    if (ui.bar.matches(':hover') || ui.bar.contains(document.activeElement)) return wake();
-    ui.bar.classList.add('faded');
-    if (st.link !== 'idle') document.body.classList.add('idle-cursor');
+    if (ui.side.matches(':hover')) return wake();
+    document.body.classList.add('idle');
   }, 3000);
 }
 ['mousemove', 'mousedown', 'keydown', 'touchstart'].forEach((ev) => document.addEventListener(ev, wake, { passive: true }));

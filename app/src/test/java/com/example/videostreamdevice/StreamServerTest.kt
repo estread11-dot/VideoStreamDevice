@@ -40,6 +40,7 @@ class StreamServerTest {
         override fun onOverlayUpload(type: Int, data: ByteArray) { events += "upload $type ${data.size}" }
         override fun onGuestAsks(guest: StreamServer.Guest) { events += "ask ${guest.id} ${guest.address} '${guest.name}'" }
         override fun onGuestGone(id: Int) { events += "left $id" }
+        override fun onInvitedCame(name: String) { events += "came '$name'" }
     }
 
     private val log = Log()
@@ -250,6 +251,26 @@ class StreamServerTest {
         waitUntil("номер записан") { access.knows(id1) }
         assertFalse(access.knowsAddress("127.0.0.2"))
         assertEquals("Компьютер", access.monitors.single().name)
+        careful.stop()
+    }
+
+    /** Телефон считал QR-код с экрана монитора: пускаем без вопроса, но только с тем самым ключом и один раз. */
+    @Test fun monitorCalledByQrCodeEntersWithoutAQuestion() {
+        val key = "K7Q2M9XB4TPA"
+        val asking = Protocol.FLAG_GUEST or Protocol.FLAG_ASKING
+        access.deny(id1, "127.0.0.2") // раньше отказали, а теперь сами навели на него камеру
+        careful.start()
+        careful.invite(key)
+        device(3, id2, "Чужой\nAAAAAAAAAAAA").awaitGuest(asking)
+        device(2, id1, "Компьютер\n$key").awaitGuest(0)
+        assertEquals(listOf("ask", "came", "+2"), log.events.map { it.substringBefore(' ') })
+        assertTrue("came 'Компьютер'" in log.events)
+        assertTrue(access.knows(id1))
+        device(4, "33333333-cccc", "Подсмотрел ключ\n$key").awaitGuest(asking)
+        careful.invite(key)
+        careful.invite("") // ждать перестали
+        device(5, "44444444-dddd", "Опоздал\n$key").awaitGuest(asking)
+        assertEquals(1, careful.viewers().size)
         careful.stop()
     }
 

@@ -4,7 +4,8 @@
 /** Элемент страницы: дети, свойства, события. Ползунок, как в браузере, не выходит за свои пределы и шаг. */
 class El {
   constructor(tag, page) {
-    Object.assign(this, { tag, page, kids: [], on: {}, dataset: {}, style: {}, hidden: false, disabled: false, raw: '', parentNode: null });
+    Object.assign(this, { tag, page, kids: [], on: {}, dataset: {}, hidden: false, disabled: false, raw: '', parentNode: null });
+    this.style = { setProperty: (name, value) => { this.style[name] = value; } };
     const names = new Set();
     this.classList = {
       add: (n) => { names.add(n); }, remove: (n) => { names.delete(n); }, contains: (n) => names.has(n),
@@ -29,6 +30,7 @@ class El {
   removeAttribute(k) { delete this[k]; }
   addEventListener(type, fn) { (this.on[type] ??= []).push(fn); }
   contains(e) { return e === this || this.kids.some((k) => k instanceof El && k.contains(e)); }
+  get children() { return this.kids.filter((k) => k instanceof El); }
   get textContent() { return this.kids.map((k) => (k instanceof El ? k.textContent : k)).join(''); }
   set textContent(t) { this.replaceChildren(t); }
   get value() { return this.raw; }
@@ -58,7 +60,8 @@ class El {
 class Canvas extends El {
   getContext() {
     this.g ??= { font: '', measureText: (s) => ({ width: s.length * 0.6 * parseFloat(/([\d.]+)px/.exec(this.g.font)[1]) }) };
-    for (const f of ['fillText', 'strokeText', 'setTransform', 'fillRect', 'translate', 'scale', 'rotate', 'drawImage']) this.g[f] ??= () => {};
+    for (const f of ['fillText', 'strokeText', 'setTransform', 'fillRect', 'clearRect', 'translate', 'scale', 'rotate', 'drawImage', 'save', 'restore',
+      'beginPath', 'roundRect', 'clip']) this.g[f] ??= () => {};
     return this.g;
   }
   toDataURL() { return 'data:image/png;base64,AAAA'; }

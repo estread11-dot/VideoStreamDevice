@@ -1,23 +1,180 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-theme="coffee">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Монитор камеры</title>
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icon-192.png">
-  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="icon-192.png?2">
+  <meta name="theme-color" content="#2C2019">
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script>
 </head>
-<body>
-  <canvas id="view"></canvas>
-  <div id="recFrame" hidden></div>
-  <div id="recBadge" hidden></div>
-  <div id="orientWarn" hidden>Телефон повёрнут иначе, чем в начале записи: в видео кадр будет повёрнут.
-    Чтобы снимать в новой ориентации, остановите запись и начните заново.</div>
-  <div id="notice" hidden></div>
+<body class="no-phone">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.4"/><path d="M11 18.4h2"/></symbol>
+    <symbol id="i-pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16v4"/></symbol>
+    <symbol id="i-torch" viewBox="0 0 24 24"><path d="M8 3h8v3.2l-2 3V20a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V9.2l-2-3zM8 6.2h8M12 12.5v2"/></symbol>
+    <symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20.5 20.5M10.5 8v5M8 10.5h5"/></symbol>
+    <symbol id="i-mirror" viewBox="0 0 24 24"><path d="M12 3.5v3M12 10.5v3M12 17.5v3M8.5 7 3.5 17h5zM15.5 7l5 10h-5z"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V4.5h14V7M12 4.5v15M9 19.5h6"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18c1.3 0 1.9-.9 1.6-1.9-.4-1.4.5-2.5 1.9-2.5H17a4 4 0 0 0 4-4C21 6.7 17 3 12 3z"/><path d="M7.5 11.5v.1M10 7.5v.1M14.5 7.5v.1M17 11v.1" stroke-width="2.6"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.4"/><path d="M15 4.5v15"/></symbol>
+    <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4.5h5M20 9V4.5h-5M4 15v4.5h5M20 15v4.5h-5"/></symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M9 4.5V9H4M15 4.5V9h5M9 19.5V15H4M15 19.5V15h5"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M6.6 7a7.8 7.8 0 1 0 10.8 0"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-disk" viewBox="0 0 24 24"><path d="M6 3h8.5L18 6.5V21H6zM9 3v4M12 3v4"/></symbol>
+    <symbol id="i-hot" viewBox="0 0 24 24"><path d="M12 4 2.8 19.5h18.4zM12 10v4.3M12 17v.1"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7.5 5v14M16.5 5v14M3 12h18"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
+  </svg>
+
+  <header id="top">
+    <img class="logo" src="icon.svg" alt="">
+    <div id="brand">
+      <strong>Монитор камеры</strong>
+      <div id="status"><span id="statusText">Телефон не подключён</span></div>
+    </div>
+    <!-- Заряд и память телефона: видны всегда, а если чего-то осталось мало — жёлтые. -->
+    <div id="phoneInfo" hidden>
+      <span id="phoneBattery" class="chip" title="Заряд телефона" hidden><i class="cell"><i id="phoneChargeBar"></i></i><b id="phoneCharge"></b></span>
+      <span id="phoneSpace" class="chip" title="На столько записи хватит памяти телефона" hidden><svg class="i"><use href="#i-disk"/></svg><b id="phoneMinutes"></b></span>
+      <span id="phoneHot" class="chip low" title="Телефон сильно нагрелся: запись может прерваться" hidden><svg class="i"><use href="#i-hot"/></svg><b>перегрев</b></span>
+    </div>
+    <div class="tools">
+      <button type="button" id="btnTheme" class="tool" title="Тема оформления" aria-label="Тема оформления" aria-haspopup="menu" aria-expanded="false"><svg class="i"><use href="#i-theme"/></svg></button>
+      <button type="button" id="btnSide" class="tool withPhone" title="Скрыть или показать панель (клавиша P)" aria-label="Скрыть или показать панель"><svg class="i"><use href="#i-panel"/></svg></button>
+      <button type="button" id="btnFull" class="tool withPhone" title="Во весь экран (клавиша F или двойной щелчок)" aria-label="Во весь экран"><svg class="i"><use href="#i-full"/></svg></button>
+      <button type="button" id="btnDisconnect" class="tool wide withPhone" title="Отключиться от телефона"><svg class="i"><use href="#i-power"/></svg><span>Отключить</span></button>
+    </div>
+    <div id="themeMenu" role="menu" aria-label="Тема оформления" hidden></div>
+  </header>
+
+  <main id="stage" hidden>
+    <canvas id="view"></canvas>
+    <!-- Рамка точно по краям картинки: тень, а во время записи — красная или жёлтая. -->
+    <div id="picFrame" aria-hidden="true"></div>
+    <div id="recFrame" aria-hidden="true" hidden></div>
+    <div id="recBadge" hidden></div>
+    <div id="orientWarn" hidden>Телефон повёрнут иначе, чем в начале записи: в видео кадр будет повёрнут.
+      Чтобы снимать в новой ориентации, остановите запись и начните заново.</div>
+    <div id="notice" hidden></div>
+  </main>
+
+  <aside id="side" aria-label="Управление съёмкой" hidden>
+    <section id="recGroup" class="card" hidden>
+      <h2>Запись</h2>
+      <div class="segmented" role="radiogroup" aria-label="Куда записывать">
+        <button type="button" data-dest="phone" role="radio"><svg class="i"><use href="#i-phone"/></svg>На телефон</button>
+        <button type="button" data-dest="pc" role="radio"><svg class="i"><use href="#i-pc"/></svg>На компьютер</button>
+      </div>
+      <div id="recTime" hidden>00:00</div>
+      <p id="recStats" class="note" hidden></p>
+      <button type="button" id="btnRec" class="rec" title="Начать или остановить запись (клавиша R)">Начать запись</button>
+      <!-- Где окажется видео: зависит от выбора «На телефон / На компьютер». -->
+      <div id="pcPanel" hidden>
+        <!-- Качество и сжатие записи на компьютер (телефон с приложением 0.6+ сжимает видео сам). -->
+        <div id="pcOptions" hidden>
+          <div class="option">
+            <span>Качество</span>
+            <span class="segmented small" role="radiogroup" aria-label="Качество записи на компьютер">
+              <button type="button" data-quality="720" role="radio">720p</button>
+              <button type="button" data-quality="1080" role="radio">Full HD</button>
+            </span>
+          </div>
+          <div id="codecGroup" class="option">
+            <span>Сжатие</span>
+            <span class="segmented small" role="radiogroup" aria-label="Сжатие видео">
+              <button type="button" data-codec="h264" role="radio" title="Открывается любым проигрывателем">H.264</button>
+              <button type="button" data-codec="hevc" role="radio" title="Файл примерно на 40 % меньше при том же качестве">H.265</button>
+            </span>
+          </div>
+        </div>
+        <p id="pcHint" class="note" hidden></p>
+        <p id="destInfo" class="note"></p>
+        <div id="pcOnly">
+          <button type="button" id="btnOpenDir" class="path" title="Открыть папку"><svg class="i"><use href="#i-folder"/></svg><b id="pcDir"></b></button>
+          <div class="links">
+            <button type="button" id="btnChangeDir" class="link">Выбрать другую…</button>
+            <button type="button" id="btnTypeDir" class="link">Ввести путь…</button>
+          </div>
+          <p class="note"><span id="pcSize"></span> <span id="pcDisk"></span></p>
+          <p id="pcFfmpeg" class="note low"></p>
+          <button type="button" id="btnFfmpeg" class="link" hidden>Указать ffmpeg.exe…</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Камера</h2>
+      <button type="button" id="btnTorch" class="row" role="switch" aria-checked="false" hidden title="Включить или выключить подсветку (клавиша L)">
+        <svg class="i"><use href="#i-torch"/></svg><span>Подсветка</span><i class="track"><i class="thumb"></i></i>
+      </button>
+      <div id="zoomGroup" class="row" role="group" aria-label="Увеличение камеры" hidden>
+        <svg class="i"><use href="#i-zoom"/></svg><span>Увеличение</span>
+        <span class="stepper">
+          <button type="button" id="zoomOut" title="Отдалить (клавиша −)" aria-label="Отдалить">−</button>
+          <button type="button" id="zoomValue" title="Вернуть обычный вид, 1× (клавиша 0)">1×</button>
+          <button type="button" id="zoomIn" title="Приблизить (клавиша + или Ctrl и колесо мыши)" aria-label="Приблизить">+</button>
+        </span>
+      </div>
+      <label class="row toggle" title="Как в зеркале — удобно, когда снимаете себя. В запись не попадает (клавиша M)">
+        <svg class="i"><use href="#i-mirror"/></svg><span>Зеркально</span>
+        <input type="checkbox" id="mirror"><i class="track"><i class="thumb"></i></i>
+      </label>
+      <button type="button" id="btnOverlay" class="row" hidden title="Подпись, логотип и бегущая строка поверх видео">
+        <svg class="i"><use href="#i-text"/></svg><span>Надписи на видео</span><i class="state"></i><svg class="i next"><use href="#i-next"/></svg>
+      </button>
+      <p id="oldPhone" class="note low" hidden>Чтобы управлять подсветкой и записью отсюда, обновите приложение на телефоне до версии 0.2.</p>
+    </section>
+
+    <p id="keys"><kbd>R</kbd> запись <kbd>L</kbd> свет <kbd>M</kbd> зеркало <kbd>F</kbd> весь экран <kbd>P</kbd> панель</p>
+    <button type="button" id="btnExitFull"><svg class="i"><use href="#i-exit"/></svg>Выйти из полноэкранного</button>
+  </aside>
+
+  <aside id="ovPanel" hidden aria-label="Надписи на видео">
+    <header class="ovHeader">
+      <h2>Надписи на видео</h2>
+      <button id="ovClose" class="tool" type="button" aria-label="Закрыть панель" title="Закрыть">✕</button>
+    </header>
+    <div id="ovBody"></div>
+  </aside>
+
+  <main id="connect">
+    <div class="intro">
+      <h1>Подключите телефон</h1>
+      <p>Откройте на нём «Телефон — камера». Телефон и компьютер должны быть в одной сети Wi‑Fi.</p>
+    </div>
+    <div id="messagesHome"></div>
+    <p id="connectState" class="low"></p>
+    <div class="ways">
+      <section class="card">
+        <h2>Найденные телефоны</h2>
+        <p id="searching" class="note"><i class="spin"></i>Ищу телефоны в сети…</p>
+        <div id="phones"></div>
+        <h2>Или введите адрес с экрана телефона</h2>
+        <form id="manual" autocomplete="off">
+          <input id="host" type="text" inputmode="decimal" placeholder="например 192.168.1.23" spellcheck="false">
+          <button type="submit" class="primary">Подключиться</button>
+        </form>
+      </section>
+      <section id="pairBox" class="card" hidden>
+        <h2>По QR‑коду</h2>
+        <svg id="pairCode" shape-rendering="crispEdges" role="img" aria-label="QR-код для подключения телефона"><rect width="100%" height="100%"/><path id="pairPath"/></svg>
+        <p>На экране камеры телефона нажмите <b>QR</b> и наведите его сюда.</p>
+      </section>
+    </div>
+    <div id="offlineTicker" hidden>
+      <button id="btnTickerOffline" class="row" type="button">
+        <svg class="i"><use href="#i-film"/></svg><span>Добавить бегущую строку в готовое видео<small>Телефон не нужен: берутся последние настройки надписей</small></span><svg class="i next"><use href="#i-next"/></svg>
+      </button>
+    </div>
+    <footer><span id="about"></span><button id="btnReleases" class="link" type="button">Новые версии</button></footer>
+  </main>
+
   <!-- Сообщения: сверху — о том, что случилось только что (уходит само), ниже — о записях, которые остановил
-       не человек (остаются, пока их не закроют). На экране подключения они переезжают в его карточку. -->
+       не человек (остаются, пока их не закроют). На экране подключения они стоят над списком телефонов. -->
   <div id="messages">
     <div id="toast" class="message" hidden>
       <span id="toastText"></span>
@@ -27,105 +184,7 @@
     <div id="reports"></div>
   </div>
 
-  <div id="bar" hidden>
-    <div id="status"><span id="statusText">—</span><span id="phoneInfo" hidden></span></div>
-    <div class="controls">
-      <button id="btnTorch" class="torch" hidden title="Включить или выключить подсветку (клавиша L)">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h12v3H6zm0 5v1l2 3v11h8V11l2-3V7zm6 8.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>
-        <span>Подсветка</span>
-      </button>
-      <span id="zoomGroup" class="segmented" role="group" aria-label="Увеличение камеры" hidden>
-        <button type="button" id="zoomOut" title="Отдалить (клавиша −)" aria-label="Отдалить">−</button>
-        <button type="button" id="zoomValue" title="Вернуть обычный вид, 1× (клавиша 0)">1×</button>
-        <button type="button" id="zoomIn" title="Приблизить (клавиша + или Ctrl и колесо мыши)" aria-label="Приблизить">+</button>
-      </span>
-      <div id="recGroup" hidden>
-        <span class="recLabel">Куда записывать:</span>
-        <div class="segmented" role="radiogroup" aria-label="Куда записывать">
-          <button type="button" data-dest="phone" role="radio">На телефон</button>
-          <button type="button" data-dest="pc" role="radio">На компьютер</button>
-        </div>
-        <button id="btnRec" class="rec" title="Начать или остановить запись (клавиша R)">● Начать запись</button>
-      </div>
-      <label class="toggle" title="Клавиша M">
-        <input type="checkbox" id="mirror">
-        <span class="track"><span class="thumb"></span></span>
-        Зеркально
-      </label>
-      <button id="btnOverlay" class="secondary ovOpen" hidden title="Подпись, логотип и бегущая строка поверх видео">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v3h5.5v12h3V7H19V4z"/></svg>
-        <span>Надписи</span>
-      </button>
-      <button id="btnFull" title="Во весь экран (клавиша F или двойной щелчок)">Во весь экран</button>
-      <button id="btnDisconnect" class="secondary">Отключить</button>
-    </div>
-    <!-- Где окажется видео: зависит от выбора «На телефон / На компьютер». -->
-    <div id="pcPanel" hidden>
-      <span id="destInfo"></span>
-      <span id="pcOnly">
-        <b id="pcDir"></b>
-        <button id="btnOpenDir" class="link">Открыть папку</button>
-        <button id="btnChangeDir" class="link">Выбрать другую…</button>
-        <button id="btnTypeDir" class="link">Ввести путь…</button>
-        <span id="pcDisk" class="muted"></span>
-        <span id="pcFfmpeg" class="muted"></span>
-        <button id="btnFfmpeg" class="link" hidden>Указать ffmpeg.exe…</button>
-      </span>
-      <!-- Качество и сжатие записи на компьютер (телефон с приложением 0.6+ сжимает видео сам). -->
-      <span id="pcOptions" hidden>
-        <span class="optLabel">Качество:</span>
-        <span class="segmented small" role="radiogroup" aria-label="Качество записи на компьютер">
-          <button type="button" data-quality="720" role="radio">720p</button>
-          <button type="button" data-quality="1080" role="radio">Full HD 1080p</button>
-        </span>
-        <span id="codecGroup">
-          <span class="optLabel">Сжатие:</span>
-          <span class="segmented small" role="radiogroup" aria-label="Сжатие видео">
-            <button type="button" data-codec="h264" role="radio" title="Открывается любым проигрывателем">H.264</button>
-            <button type="button" data-codec="hevc" role="radio" title="Файл примерно на 40 % меньше при том же качестве">H.265</button>
-          </span>
-        </span>
-        <span id="pcSize" class="muted"></span>
-      </span>
-      <span id="pcHint" class="muted" hidden></span>
-    </div>
-    <div id="oldPhone" class="muted" hidden>Чтобы управлять подсветкой и записью отсюда, обновите приложение на телефоне до версии 0.2.</div>
-  </div>
-
-  <aside id="ovPanel" hidden aria-label="Надписи на видео">
-    <header class="ovHeader">
-      <h2>Надписи на видео</h2>
-      <button id="ovClose" class="link" type="button" aria-label="Закрыть панель">✕</button>
-    </header>
-    <div id="ovBody"></div>
-  </aside>
-
-  <main id="connect">
-    <div class="card">
-      <h1>Монитор камеры</h1>
-      <div id="messagesHome"></div>
-      <p class="muted">Показывает изображение с телефона, на котором открыт режим «Телефон — камера».
-        Компьютер и телефон должны быть в одной сети Wi-Fi.</p>
-      <p id="connectState" class="warn"></p>
-
-      <h2>Найденные телефоны</h2>
-      <p id="searching" class="muted">Поиск телефонов в сети…</p>
-      <div id="phones"></div>
-
-      <h2>Или введите адрес с экрана телефона</h2>
-      <form id="manual" autocomplete="off">
-        <input id="host" type="text" inputmode="decimal" placeholder="например 192.168.1.23" spellcheck="false">
-        <button type="submit">Подключиться</button>
-      </form>
-      <div id="offlineTicker" hidden>
-        <h2>Готовое видео</h2>
-        <p class="muted">Бегущую строку можно добавить в уже записанный файл и без телефона — с последними настройками надписей.</p>
-        <button id="btnTickerOffline" class="secondary" type="button">Бегущая строка в готовое видео…</button>
-      </div>
-      <p class="muted small"><span id="about"></span> <button id="btnReleases" class="link" type="button">Новые версии</button></p>
-    </div>
-  </main>
-
+  <script src="qr.js"></script>
   <script src="app.js"></script>
   <script src="overlay.js"></script>
 </body>

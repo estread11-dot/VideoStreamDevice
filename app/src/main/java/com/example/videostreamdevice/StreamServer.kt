@@ -66,6 +66,8 @@ class StreamServer(
         fun onGuestAsks(guest: Guest)
         /** Спрашивать об этом госте больше незачем: он отключился или его узнали. */
         fun onGuestGone(id: Int)
+        /** Подключился монитор, которого звали по QR-коду ([invite]). */
+        fun onInvitedCame(name: String)
     }
 
     /** @param name пусто — программа старой версии, своего названия она не сообщает */
@@ -202,6 +204,12 @@ class StreamServer(
         for (s in sessions) if (viewer == 0 || s.id == viewer) s.offerControl(Protocol.MSG_NOTICE, text.toByteArray(Charsets.UTF_8))
     }
 
+    /** Ключ из QR-кода монитора; пусто — никого не зовём. */
+    @Volatile private var invitedKey = ""
+
+    /** Телефон считал QR-код с экрана монитора: гостя с этим ключом пускаем без вопроса, один раз. Пустой ключ — больше не ждём. */
+    fun invite(key: String) { invitedKey = key }
+
     /** Человек разрешил подключение: устройство запоминается и сразу становится зрителем. */
     fun allowGuest(id: Int) {
         synchronized(sessionLock) {
@@ -233,9 +241,14 @@ class StreamServer(
     /** Под [sessionLock]: кто это, теперь известно (или ясно, что программа старой версии и не представится). */
     private fun decide(s: ClientSession) {
         val a = access ?: return
+        if (s.allowed && s.deviceId.isNotEmpty()) a.introduce(s.deviceId, s.address, s.name)
+        if (s.key.isNotEmpty() && s.key == invitedKey) {
+            invitedKey = ""
+            a.allow(s.deviceId, s.address, s.name, System.currentTimeMillis())
+            listener.onInvitedCame(s.name)
+        }
         when {
-            s.allowed -> if (s.deviceId.isNotEmpty()) a.introduce(s.deviceId, s.address, s.name)
-            guests.none { it === s } -> Unit
+            s.allowed || guests.none { it === s } -> Unit
             a.knows(s.deviceId) -> admit(s)
             a.isDenied(s.deviceId, s.address) -> s.refuse()
             s.ask() -> listener.onGuestAsks(Guest(s.id, s.address, s.name))
@@ -408,6 +421,9 @@ class StreamServer(
             private set
         @Volatile var name = ""
             private set
+        /** Ключ из QR-кода, если его предъявили. */
+        var key = ""
+            private set
         @Volatile var allowed = false
         /** Что видит гость: просьба представиться, затем — что телефон спрашивает человека или что тот отказал. */
         @Volatile private var guestFlags = Protocol.FLAG_HELLO or Protocol.FLAG_GUEST
@@ -572,8 +588,9 @@ class StreamServer(
                 if (value < 0 || value > Protocol.MAX_HELLO) throw IOException("Слишком длинное представление: $value")
                 val hello = ViewerAccess.parseHello(String(readData(value.toInt()), Charsets.UTF_8))
                 if (hello != null && deviceId.isEmpty()) synchronized(sessionLock) {
-                    deviceId = hello.first
-                    name = hello.second
+                    deviceId = hello.id
+                    name = hello.name
+                    key = hello.key
                     decide(this)
                 }
                 return

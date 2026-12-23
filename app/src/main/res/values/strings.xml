@@ -16,6 +16,14 @@
     <string name="zoom">Увеличение</string>
     <string name="updates">Новые версии на GitHub</string>
     <string name="monitors">Разрешённые мониторы</string>
+    <string name="scan">Подключить монитор по QR-коду</string>
+    <string name="scan_short">QR</string>
+    <string name="scan_hint">Наведите камеру на QR-код на экране компьютера или планшета</string>
+    <string name="scan_other">Это другой QR-код. Нужен код из программы «Монитор камеры» или с экрана «Планшет — монитор».</string>
+    <string name="cancel">Отмена</string>
+    <string name="pair_title">По QR-коду</string>
+    <string name="pair_code">QR-код для подключения телефона</string>
+    <string name="pair_hint">На экране камеры телефона нажмите QR и наведите телефон на этот код. Вводить адрес и разрешать подключение не понадобится.</string>
     <string name="dim">Притушить экран</string>
     <string name="dim_hint">Коснитесь экрана, чтобы вернуть изображение</string>
     <string name="recording_on_pc">Идёт запись на компьютер</string>

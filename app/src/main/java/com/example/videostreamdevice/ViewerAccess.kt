@@ -12,6 +12,9 @@ import androidx.core.content.edit
  */
 class ViewerAccess(saved: String, askNew: Boolean, private val store: (monitors: String, askNew: Boolean) -> Unit) {
 
+    /** Как монитор представился; [key] — ключ из QR-кода, который телефон считал с его экрана (или пусто). */
+    data class Hello(val id: String, val name: String, val key: String)
+
     /** @param id пусто — старая версия программы, узнаём по адресу */
     data class Monitor(val id: String, val address: String, val name: String, val allowedAt: Long)
 
@@ -76,12 +79,12 @@ class ViewerAccess(saved: String, askNew: Boolean, private val store: (monitors:
             }.also { shared = it }
         }
 
-        /** Номер и название из MSG_HELLO: две строки. null — непонятно (или номер не похож на номер). */
-        fun parseHello(text: String): Pair<String, String>? {
+        /** Разобрать MSG_HELLO; null — непонятно (или номер не похож на номер). */
+        fun parseHello(text: String): Hello? {
             val lines = text.split('\n')
             val id = lines[0].trim()
             if (!ID.matches(id)) return null
-            return id to cleanName(lines.getOrElse(1) { "" })
+            return Hello(id, cleanName(lines.getOrElse(1) { "" }), lines.getOrElse(2) { "" })
         }
 
         /** Название приходит из сети: одна строка разумной длины, без невидимых знаков и без кавычек — в них оно показывается. */

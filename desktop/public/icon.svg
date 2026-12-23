@@ -1,0 +1,14 @@
+<!-- Нарисовано программой desktop/tools/make-icons.js -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" stroke-linejoin="round">
+  <linearGradient id="tile" x2="0" y2="1"><stop offset="0" stop-color="#33204A"/><stop offset="1" stop-color="#120B1E"/></linearGradient>
+  <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="128" cy="128" r="118"><stop offset="0" stop-color="#FF8A5C" stop-opacity="0.55"/><stop offset="0.45" stop-color="#D6337A" stop-opacity="0.22"/><stop offset="1" stop-color="#6B4DF0" stop-opacity="0"/></radialGradient>
+  <linearGradient id="p0" gradientUnits="userSpaceOnUse" x1="198.44" y1="187.18" x2="48.77" y2="174.76"><stop offset="0" stop-color="#FF4F87"/><stop offset="0.5" stop-color="#A24BF5"/><stop offset="1" stop-color="#6A4DFF"/></linearGradient>
+  <linearGradient id="p1" gradientUnits="userSpaceOnUse" x1="41.53" y1="159.42" x2="127.12" y2="36"><stop offset="0" stop-color="#FFC45A"/><stop offset="0.5" stop-color="#FF9A45"/><stop offset="1" stop-color="#FF7140"/></linearGradient>
+  <linearGradient id="p2" gradientUnits="userSpaceOnUse" x1="144.03" y1="37.41" x2="208.11" y2="173.24"><stop offset="0" stop-color="#FF7A45"/><stop offset="0.5" stop-color="#FF5463"/><stop offset="1" stop-color="#EA2F86"/></linearGradient>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#glow)"/>
+  <path d="M174.73,137.76A136.5,136.5 0 0 1 48.77,174.76A92,92 0 0 0 198.44,187.18A123.5,123.5 0 0 0 174.73,137.76z" fill="url(#p0)" stroke="url(#p0)" stroke-width="6"/>
+  <path d="M96.18,163.59A136.5,136.5 0 0 1 127.12,36A92,92 0 0 0 41.53,159.42A123.5,123.5 0 0 0 96.18,163.59z" fill="url(#p1)" stroke="url(#p1)" stroke-width="6"/>
+  <path d="M113.09,82.65A136.5,136.5 0 0 1 208.11,173.24A92,92 0 0 0 144.03,37.41A123.5,123.5 0 0 0 113.09,82.65z" fill="url(#p2)" stroke="url(#p2)" stroke-width="6"/>
+  <path d="M153,128L115.5,149.65L115.5,106.35z" fill="#fff" stroke="#fff" stroke-width="14"/>
+</svg>

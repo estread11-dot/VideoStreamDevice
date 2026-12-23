@@ -68,8 +68,9 @@ const VIDEO_END = 8;    // запись закончена, всё снятое 
 
 /**
  * События:
- *  'state'  ({state, detail, host, closed})  state: idle | connecting | approval | refused | connected | reconnecting;
- *                                        approval — связь есть, но на телефоне подключение ещё не разрешили, refused — отказали
+ *  'state'  ({state, detail, host, closed, met})  state: idle | connecting | approval | refused | connected | reconnecting;
+ *                                        approval — связь есть, но на телефоне подключение ещё не разрешили, refused — отказали;
+ *                                        met — по этому адресу мы уже были подключены
  *  'status' ({flags, recordingMs, rttMs, msg})  состояние приходит с каждым сообщением; msg — его вид (MSG_*)
  *  'frame'  ({rotation, jpeg, captureMs})   captureMs — время съёмки по часам телефона
  *  'audio'  ({rate, captureUs, pcm})        PCM 16 бит моно; captureUs — время первого отсчёта
@@ -83,7 +84,7 @@ const VIDEO_END = 8;    // запись закончена, всё снятое 
  *  'overlayFont' ({name, data})          свой шрифт (data пустой — нет шрифта или он слишком большой)
  */
 class PhoneLink extends EventEmitter {
-  /** @param hello кто мы, для телефона: постоянный номер и название, две строки */
+  /** @param hello кто мы, для телефона: постоянный номер, название и, если телефон считал наш QR-код, ключ из него — по строкам */
   constructor({ silenceMs = SILENCE_MS, hello = '' } = {}) {
     super();
     this.silenceMs = silenceMs;
@@ -150,7 +151,7 @@ class PhoneLink extends EventEmitter {
   _setState(state, detail) {
     this.state = state;
     this.detail = detail;
-    this.emit('state', { state, detail, host: this.host, closed: this.cameraClosed });
+    this.emit('state', { state, detail, host: this.host, closed: this.cameraClosed, met: this.wasConnected });
   }
 
   /** Телефон ответил, но пока не допускает: незнакомый компьютер должен разрешить человек. */

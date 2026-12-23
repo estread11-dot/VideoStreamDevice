@@ -17,6 +17,7 @@ const { acceptUpgrade } = require('./lib/ws');
 const phone = require('./lib/phone');
 const { Discovery } = require('./lib/mdns');
 const { PcRecorder, findFfmpegAsync, recoverFile, unfinishedFiles, inWords } = require('./lib/recorder');
+const pairing = require('./lib/pair');
 const ticker = require('./lib/ticker');
 const system = require('./lib/system');
 
@@ -169,7 +170,8 @@ if (!/^[\w-]{8,64}$/.test(config.monitorId || '')) {
   config.monitorId = randomUUID();
   saveConfig(config);
 }
-const link = new PhoneLink({ silenceMs: TIMES.silence, hello: `${config.monitorId}\nКомпьютер ${os.hostname()}` });
+const HELLO = `${config.monitorId}\nКомпьютер ${os.hostname()}`;
+const link = new PhoneLink({ silenceMs: TIMES.silence, hello: HELLO });
 const discovery = new Discovery();
 let lastStatus = null;
 let phoneInfo = null; // последние сведения о телефоне: заряд, место, увеличение (приложение 0.8+)
@@ -302,6 +304,34 @@ link.on('video', (v) => {
   }
 });
 discovery.on('change', (list) => broadcast({ type: 'phones', list }));
+
+// ---------------- Подключение по QR-коду ----------------
+
+let pairKey = pairing.newKey(); // одноразовый: после подключения меняется
+/** Что нарисовать в окне; пустой текст — компьютер не в сети. */
+const pairInfo = () => ({ type: 'pair', text: pairing.codeText(pairKey, discovery.pairPort, discovery.addresses) });
+let pairShown = '';
+/** Код меняется сам: подключились к другой сети, ключ использован. */
+function pairRefresh() {
+  const info = pairInfo();
+  if (info.text === pairShown) return;
+  pairShown = info.text;
+  broadcast(info);
+}
+setInterval(() => { if (clients.size) pairRefresh(); }, 1000).unref();
+
+discovery.on('pair', ({ key, host, port }) => {
+  if (key !== pairKey || link.state === 'connected') return; // чужой или уже использованный код
+  // Телефон повторяет приглашение, пока мы не подключимся.
+  if (link.state !== 'idle' && link.host === host && link.port === port && link.hello.endsWith(`\n${key}`)) return;
+  log('paired by QR code', host, port);
+  connectTo(port === PHONE_PORT ? host : `${host}:${port}`, { host, port, key });
+});
+link.on('state', ({ state }) => {
+  if (state !== 'connected') return;
+  pairKey = pairing.newKey();
+  pairRefresh();
+});
 
 // ---------------- Надписи на видео ----------------
 // Телефон (приложение 0.7+) присылает настройки надписей, список шрифтов, логотип и свой шрифт;
@@ -1208,6 +1238,17 @@ async function useRecordDir(dir) {
 let linkWish = 0;
 let pickingDir = false;
 
+/** Подключиться к телефону и запомнить его. address — как его показывать человеку, key — ключ из QR-кода, если телефон его считал. */
+async function connectTo(address, { host, port, key }) {
+  config.lastHost = address;
+  saveConfig(config);
+  const wish = ++linkWish;
+  await pcStop('reconnect');
+  if (wish !== linkWish) return;
+  link.hello = key ? `${HELLO}\n${key}` : HELLO; // по ключу телефон узнаёт, что его камеру навели именно на нас
+  link.connect(host, port);
+}
+
 async function handleCommand(client, msg) {
   // Эти команды приходят по многу раз в секунду — журнал ими не засоряем.
   if (!['ack', 'zoom', 'overlaySet'].includes(msg.cmd)) log('command', JSON.stringify(msg));
@@ -1220,11 +1261,7 @@ async function handleCommand(client, msg) {
     case 'connect': {
       const target = parseHost(msg.host);
       if (!target) { client.ws.sendJson({ type: 'warning', text: 'Неверный адрес. Пример: 192.168.1.23' }); return; }
-      config.lastHost = String(msg.host).trim();
-      saveConfig(config);
-      const wish = ++linkWish;
-      await pcStop('reconnect');
-      if (wish === linkWish) link.connect(target.host, target.port);
+      await connectTo(String(msg.host).trim(), target);
       break;
     }
     case 'disconnect': {
@@ -1343,7 +1380,7 @@ function onClientOpen(ws) {
   clients.add(client);
   clearTimeout(releaseTimer);
   clearTimeout(exitTimer);
-  if (DISCOVERY) discovery.start();
+  if (DISCOVERY || process.env.VSD_TEST_PAIR) discovery.start({ quiet: !DISCOVERY });
   log('window connected, total', clients.size);
   checkHevcPlayback();
   // Папку для записей создаём сразу, чтобы её можно было найти и открыть ещё до первой записи.
@@ -1359,12 +1396,14 @@ function onClientOpen(ws) {
     detail: link.detail,
     host: link.host,
     closed: link.cameraClosed,
+    met: link.wasConnected,
     phones: discovery.list,
     status: lastStatus,
     computer: os.hostname(),
   });
   ws.sendJson(pcInfo());
   ws.sendJson(overlayInfo());
+  ws.sendJson(pairInfo());
   if (phoneInfo) ws.sendJson(phoneInfoMessage());
 
   ws.on('text', (text) => {

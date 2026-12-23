@@ -38,6 +38,7 @@ import android.provider.Settings
 import android.util.Log
 import android.util.Range
 import android.util.Size
+import android.view.HapticFeedbackConstants
 import android.view.OrientationEventListener
 import android.view.ScaleGestureDetector
 import android.view.Surface
@@ -308,6 +309,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val pad = (12 * resources.displayMetrics.density).toInt()
             v.setPadding(bars.left + pad, bars.top + pad, bars.right + pad, bars.bottom + pad)
+            binding.scanPanel.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, v.paddingBottom)
             insets
         }
 
@@ -352,6 +354,9 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         setUpZoom()
         onBackPressedDispatcher.addCallback(this, backGuard)
         onBackPressedDispatcher.addCallback(this, dimBack) // добавлен позже — срабатывает первым
+        onBackPressedDispatcher.addCallback(this, scanBack)
+        binding.btnQr.setOnClickListener { setScanning(true) }
+        binding.btnScanCancel.setOnClickListener { setScanning(false) }
         binding.btnDim.setOnClickListener { setDimmed(true) }
         binding.dimPanel.setOnClickListener { setDimmed(false) }
         binding.btnOverlay.setOnClickListener { openOverlaySettings() }
@@ -429,6 +434,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         // Приложение ушло в фон: CameraX сама закроет камеру (она привязана к жизненному циклу),
         // запись корректно завершаем, чтобы файл не повредился. Подсветка гаснет вместе с камерой.
         setDimmed(false)
+        setScanning(false)
+        stopCalling()
         torchTestJob?.cancel() // проверка подсветки прервана — камера вернётся в обычный режим
         stopPhoneRecording()
         stopPcRecording(chime = false)
@@ -613,6 +620,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             // Время съёмки по часам телефона — по нему компьютер совмещает картинку со звуком.
             var captureUs = (image.imageInfo.timestamp + sensorClockOffsetNs) / 1000
             if (abs(now * 1000 - captureUs) > 2_000_000) captureUs = now * 1000
+            if (scanning && now - qrAt >= QR_INTERVAL_MS) scan(image, now) // до надписей: они легли бы поверх кода
             // Надписи — прямо в кадр: так они попадут и в запись на компьютер, и в картинку для зрителя.
             // Ошибка в них не должна стоить кадра записи.
             if (overlayOn) try {
@@ -997,6 +1005,106 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             }
             main.postDelayed(this, 100)
         }
+    }
+
+    // ---------------- Подключение монитора по QR-коду (см. QrPair) ----------------
+
+    /** Камера ищет QR-код на экране монитора. */
+    @Volatile private var scanning = false
+    /** Кадр ещё разбирается; [qrReader] и [qrLuma] тогда заняты. */
+    private val qrBusy = AtomicBoolean(false)
+    private val qrReader = QrReader()
+    private var qrLuma = ByteArray(0)
+    private var qrAt = 0L
+    private val caller by lazy { PairCaller(this) }
+    private val scanBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = setScanning(false)
+    }
+
+    private fun setScanning(on: Boolean) {
+        if (scanning == on) return
+        scanning = on
+        scanBack.isEnabled = on
+        binding.scanPanel.isVisible = on
+        binding.overlay.isVisible = !on
+        binding.overlayPreview.isVisible = !on
+        binding.txtScan.setText(R.string.scan_hint)
+        main.removeCallbacks(scanScreen)
+        if (on && fallbackMode) main.post(scanScreen)
+    }
+
+    /** Поток анализатора: копия кадра — на разбор в другой поток, чтобы картинка у зрителей не замирала. */
+    private fun scan(image: ImageProxy, now: Long) {
+        if (!qrBusy.compareAndSet(false, true)) return
+        qrAt = now
+        val plane = image.planes[0]
+        val size = plane.rowStride * image.height
+        if (qrLuma.size != size) qrLuma = ByteArray(size)
+        val buffer = plane.buffer.duplicate().apply { rewind() }
+        buffer.get(qrLuma, 0, min(size, buffer.remaining()))
+        val (w, h) = image.width to image.height
+        readQr { qrReader.read(qrLuma, plane.rowStride, w, h) }
+    }
+
+    /** Резервный режим: отдельных кадров камеры нет, ищем код на снимке экрана предпросмотра. */
+    private val scanScreen = object : Runnable {
+        override fun run() {
+            if (!scanning) return
+            main.postDelayed(this, QR_INTERVAL_MS)
+            val bmp = binding.previewView.bitmap ?: return
+            if (!qrBusy.compareAndSet(false, true)) return
+            readQr {
+                val pixels = IntArray(bmp.width * bmp.height)
+                bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                qrReader.read(pixels, bmp.width, bmp.height)
+            }
+        }
+    }
+
+    private fun readQr(read: () -> String?) {
+        try {
+            fallbackExecutor.execute {
+                try {
+                    read()?.let { text -> main.post { onQrRead(text) } }
+                } catch (e: Throwable) { // и нехватка памяти: попробуем на следующем кадре
+                    Log.w(TAG, "qr", e)
+                } finally {
+                    qrBusy.set(false)
+                }
+            }
+        } catch (_: Exception) { qrBusy.set(false) } // экран закрывают
+    }
+
+    private fun onQrRead(text: String) {
+        if (!scanning) return
+        val code = QrPair.parse(text)
+        if (code == null) {
+            binding.txtScan.setText(R.string.scan_other)
+            return
+        }
+        setScanning(false)
+        binding.root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        if (addresses?.isEmpty() == true) {
+            showMessage("Телефон не в сети. Подключите его к той же сети Wi‑Fi, что и монитор, и считайте код ещё раз.", hideAfterMs = 15_000)
+            return
+        }
+        server.invite(code.key)
+        caller.start(code)
+        main.removeCallbacks(callFailed)
+        main.postDelayed(callFailed, CALL_MS)
+        showMessage("Код считан, подключаю монитор…")
+    }
+
+    private fun stopCalling() {
+        main.removeCallbacks(callFailed)
+        caller.stop()
+        server.invite("")
+    }
+
+    private val callFailed = Runnable {
+        stopCalling()
+        showMessage("Монитор не ответил. Проверьте, что он и телефон в одной сети Wi‑Fi, и считайте код ещё раз. " +
+            "Можно и без кода: введите на мониторе адрес телефона.", hideAfterMs = 20_000)
     }
 
     // ---------------- Ориентация ----------------
@@ -2094,6 +2202,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         }
         binding.txtOrientWarn.isVisible = orientationMismatch
         binding.btnDim.isVisible = cameraOpen && !testing
+        binding.btnQr.isVisible = cameraOpen && !testing && !locked
+        if (scanning && !binding.btnQr.isVisible) setScanning(false) // запись начали с другого монитора
         if (dimmed) refreshDim(now)
         updateFlags()
     }
@@ -2299,6 +2409,13 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         main.post { guestPrompt.gone(id) }
     }
 
+    override fun onInvitedCame(name: String) {
+        main.post {
+            stopCalling()
+            showMessage(if (name.isEmpty()) "Монитор подключён." else "Монитор «$name» подключён.", hideAfterMs = 6_000)
+        }
+    }
+
     override fun onViewerConnected(viewer: Int, address: String) {
         main.post { viewersAt = 0 } // строка «Зритель» обновится сразу
     }
@@ -2452,6 +2569,9 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         /** Во время записи на компьютер в H.264 картинка для окна — не чаще ~15 кадров/с. */
         private const val PC_PREVIEW_INTERVAL_MS = 66L
         private const val MAX_ENCODER_FAILURES = 6
+        /** Как часто искать QR-код в кадрах и сколько ждать монитор, когда код считан. */
+        private const val QR_INTERVAL_MS = 200L
+        private const val CALL_MS = 10_000L
         private const val BACK_TWICE_MS = 3000L
         private const val NO_MIC = "Нет доступа к микрофону: видео будет записываться без звука."
         /** Столько ждём компьютер, пропавший во время записи; снятое за это время копится. */

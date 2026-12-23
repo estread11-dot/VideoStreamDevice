@@ -152,7 +152,7 @@ class FakePhone {
     this.info = null;
     this.known = null;       // Set номеров: телефон 0.9+ пускает только их, об остальных спрашивает (allow, deny)
     this.guest = 0;          // чего ждёт нынешний гость (FL.GUEST и другие); 0 — допущен
-    this.hello = null;       // как компьютер представился: { id, name }
+    this.hello = null;       // как компьютер представился: { id, name, key }; key — ключ из QR-кода
     this.commands = [];
     this.requests = [];      // разобранные MSG_PC_RECORD
     this.captured = [];      // время всех снятых кадров текущей записи, мкс
@@ -230,9 +230,9 @@ class FakePhone {
         const value = Number(buf.readBigInt64BE(4));
         if (type === MSG.HELLO) {
           if (buf.length < 12 + value) return;
-          const [id, name] = buf.toString('utf8', 12, 12 + value).split('\n');
+          const [id, name, key] = buf.toString('utf8', 12, 12 + value).split('\n');
           buf = buf.subarray(12 + value);
-          this.hello = { id, name };
+          this.hello = { id, name, key };
           if (this.known) this.guest = this.known.has(id) ? 0 : FL.GUEST | FL.ASKING;
           continue;
         }
