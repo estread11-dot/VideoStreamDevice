@@ -1,24 +1,25 @@
-/* Темы. Любой элемент с data-theme берёт цвета своей темы: так устроены и всё окно, и образцы в списке тем. */
+/* Темы. Любой элемент с data-theme берёт цвета своей темы: так устроены и всё окно, и образцы в списке тем.
+   Мелкий текст читается на своём фоне: контраст не ниже 4,5 (у ссылок и отметок для этого свои, более заметные оттенки). */
 [data-theme="coffee"] { color-scheme: dark;
   --bg: #211712; --panel: #2C2019; --alt: #392A21; --input: #1A120E; --border: #54402F; --hover: #4A372B; --pressed: #5C4435;
-  --text: #F5E8D5; --dim: #BBA58D; --accent: #D9653A; --accent-hover: #EA7C4E; --accent-text: #FFF6EA; --stage: #18100C;
-  --focus: #35D0C0; --ok: #4FC9A4; --warn: #F4B860; --rec: #E0443E; --rec-ink: #FF8A7E; }
+  --text: #F5E8D5; --dim: #BBA58D; --accent: #D9653A; --accent-text: #FFF6EA; --stage: #18100C;
+  --focus: #35D0C0; --ok: #4FC9A4; --warn: #F4B860; --rec: #D5413B; --rec-ink: #FF8A7E; --link: #EA7C4E; --button: #C95B33; }
 [data-theme="spruce"] { color-scheme: dark;
   --bg: #10201A; --panel: #172B24; --alt: #1F392F; --input: #0B1713; --border: #30574A; --hover: #27483C; --pressed: #30594A;
-  --text: #ECF3E4; --dim: #9BB6A5; --accent: #D99A1C; --accent-hover: #EDB23A; --accent-text: #1A1304; --stage: #0A1511;
-  --focus: #8FE3F5; --ok: #7EDB9C; --warn: #FFD27A; --rec: #DB4B3C; --rec-ink: #FF9A86; }
+  --text: #ECF3E4; --dim: #9BB6A5; --accent: #D99A1C; --accent-text: #1A1304; --stage: #0A1511;
+  --focus: #8FE3F5; --ok: #7EDB9C; --warn: #FFD27A; --rec: #D04739; --rec-ink: #FF9A86; --link: #D99A1C; --button: #D99A1C; }
 [data-theme="midnight"] { color-scheme: dark;
   --bg: #14131F; --panel: #1C1B2B; --alt: #262439; --input: #0E0D17; --border: #3A3756; --hover: #302E48; --pressed: #3C3A5A;
-  --text: #ECEAF8; --dim: #A7A3C4; --accent: #8E7CF0; --accent-hover: #A596F5; --accent-text: #14131F; --stage: #0D0C16;
-  --focus: #5EE0B5; --ok: #5EE0B5; --warn: #FFCB7A; --rec: #E3456A; --rec-ink: #FF8FA9; }
+  --text: #ECEAF8; --dim: #A7A3C4; --accent: #8E7CF0; --accent-text: #14131F; --stage: #0D0C16;
+  --focus: #5EE0B5; --ok: #5EE0B5; --warn: #FFCB7A; --rec: #D24062; --rec-ink: #FF8FA9; --link: #A596F5; --button: #8E7CF0; }
 [data-theme="claude"] { color-scheme: light;
   --bg: #FAF9F5; --panel: #F0EEE6; --alt: #E8E5DA; --input: #FFFFFF; --border: #D9D5C8; --hover: #E3DFD2; --pressed: #D6D1C2;
-  --text: #1F1E1D; --dim: #6B6860; --accent: #D97757; --accent-hover: #C6613F; --accent-text: #FFFFFF; --stage: #E4DFD0;
-  --focus: #0E8F86; --ok: #0E8F86; --warn: #9A5B13; --rec: #C8331B; --rec-ink: #B02A14; }
+  --text: #1F1E1D; --dim: #6B6860; --accent: #D97757; --accent-text: #FFFFFF; --stage: #E4DFD0;
+  --focus: #0E8F86; --ok: #0C7770; --warn: #9A5B13; --rec: #C8331B; --rec-ink: #B02A14; --link: #A34C2C; --button: #BF5B3A; }
 [data-theme="paper"] { color-scheme: light;
   --bg: #F6F7F9; --panel: #ECEEF2; --alt: #E2E5EB; --input: #FFFFFF; --border: #CDD2DB; --hover: #DDE1E8; --pressed: #CFD5DE;
-  --text: #1B2230; --dim: #5E6878; --accent: #2F6FDE; --accent-hover: #2459BD; --accent-text: #FFFFFF; --stage: #DCE0E8;
-  --focus: #D2571E; --ok: #1E8A57; --warn: #8A5200; --rec: #C62828; --rec-ink: #B3201F; }
+  --text: #1B2230; --dim: #5E6878; --accent: #2F6FDE; --accent-text: #FFFFFF; --stage: #DCE0E8;
+  --focus: #D2571E; --ok: #1A794D; --warn: #8A5200; --rec: #C62828; --rec-ink: #B3201F; --link: #2459BD; --button: #2F6FDE; }
 
 * { box-sizing: border-box; }
 html { height: 100%; background: var(--bg); }
@@ -41,11 +42,11 @@ button:active:not(:disabled) { background: var(--pressed); transform: translateY
 button:disabled { opacity: .45; cursor: default; }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
-button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
-button.link { background: none; border: 0; min-height: 0; padding: 3px 5px; border-radius: 6px; color: var(--accent); }
-button.link:hover:not(:disabled) { background: none; color: var(--accent-hover); text-decoration: underline; }
-a { color: var(--accent); }
+button.primary { background: var(--button); border-color: var(--button); color: var(--accent-text); font-weight: 600; }
+button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--button) 90%, var(--text)); border-color: transparent; }
+button.link { background: none; border: 0; min-height: 0; padding: 3px 5px; border-radius: 6px; color: var(--link); }
+button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
+a { color: var(--link); }
 
 input[type=text], input[type=number], textarea { font: inherit; color: var(--text); background: var(--input); border: 1px solid var(--border);
   border-radius: 8px; padding: 8px 11px; user-select: text; }
