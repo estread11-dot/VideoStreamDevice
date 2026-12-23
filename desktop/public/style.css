@@ -264,6 +264,9 @@ body.ov-open #side { display: none; }
 .ovSecHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ovSecHead h3 { font-size: 15.5px; font-weight: 600; }
 .ovSecBody { display: flex; flex-direction: column; gap: 11px; margin-top: 11px; }
+.ovSection > .ovSecHead ~ * { margin-top: 11px; }
+.ovSection > .ovSecHead ~ :empty:not(progress) { margin-top: 0; }
+#ovBody > .ovNote { margin-top: 14px; }
 .ovSub { display: flex; flex-direction: column; gap: 11px; padding-left: 12px; border-left: 2px solid var(--accent); }
 .ovField { display: flex; flex-direction: column; gap: 5px; color: var(--dim); }
 .ovField b { font-weight: 600; color: var(--text); }
@@ -273,6 +276,7 @@ body.ov-open #side { display: none; }
 .ovRow { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .ovToggle { display: flex; align-items: center; gap: 10px; padding: 2px 0; }
 .ovSeg { align-self: stretch; grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); }
+.ovSeg:has(> :nth-child(4):last-child) { grid-template-columns: 1fr 1fr; }
 .ovAnchors { display: grid; grid-template-columns: repeat(3, 50px); gap: 4px; }
 .ovAnchors button { padding: 5px 0; font-size: 17px; background: var(--input); }
 .ovAnchors button[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
@@ -295,7 +299,7 @@ body.ov-open #side { display: none; }
 .ovLogoBtns { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .ovLogoBtns.ovRow { flex-direction: row; }
 .ovNote { font-size: 12.5px; }
-.ovFileName { margin: 4px 0; overflow-wrap: anywhere; }
+.ovFileName { overflow-wrap: anywhere; }
 .ovRecent { display: flex; flex-direction: column; align-items: flex-start; }
 .ovRecentItem { font-size: 13px; text-align: left; }
 #ovPanel progress { width: 100%; height: 8px; accent-color: var(--accent); }
