@@ -620,7 +620,7 @@ const pc = {
 };
 let reports = readList(REPORTS_FILE);
 let quitting = false;
-const keepAwake = new system.KeepAwake(log);
+const keepAwake = new system.KeepAwake(log, HTTP_PORT);
 
 /** Значение команды MSG_PC_RECORD: действие, высота кадра, сжатие (см. Protocol.kt). */
 const pcValue = (action) => action + pc.request.height * 256 + pc.request.codec * 16777216;

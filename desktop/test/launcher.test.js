@@ -177,13 +177,26 @@ test('программа запуска', { skip, concurrency: true, timeout: 90
       }
     }),
 
-    t.test('«не засыпай»: программа работает, пока открыт её ввод', async () => {
-      const p = run(await freePort(), ['--keep-awake'], { stdio: ['pipe', 'ignore', 'ignore'] });
+    t.test('«не засыпай»: программа работает, пока идёт запись', async () => {
+      const port = await freePort();
+      const p = run(port, ['--keep-awake'], { stdio: ['pipe', 'ignore', 'ignore'] });
       const ended = once(p, 'exit');
       await sleep(2000);
       assert.equal(p.exitCode, null);
-      p.stdin.end();
+      p.stdin.end('ok\n');
       assert.equal((await ended)[0], 0);
+      assert.deepEqual(started(port), [], 'запись закончилась — сервер запускать незачем');
+    }),
+
+    t.test('сервер пропал посреди записи — программа поднимает его снова', async () => {
+      const port = await freePort();
+      const p = run(port, ['--keep-awake'], { stdio: ['pipe', 'ignore', 'ignore'] });
+      const ended = once(p, 'exit');
+      await sleep(500);
+      p.stdin.end(); // так выглядит конец процесса сервера: ввод закрылся без прощания
+      assert.equal((await ended)[0], 0);
+      assert.equal(started(port).length, 1);
+      assert.equal((await launch(port, ['--stop', '--quiet'])).code, 0);
     }),
   ]);
 });

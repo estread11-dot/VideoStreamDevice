@@ -117,11 +117,13 @@ const STAY_AWAKE = [
 
 /**
  * Просьба к Windows не засыпать. Её держит отдельный маленький процесс: он завершается, когда закрывается
- * его ввод, — в том числе если сервер аварийно завершился. Не запустился — запись от этого не страдает.
+ * его ввод. Если ввод закрылся без прощания — сервер аварийно завершился, — программа запуска поднимет его снова.
+ * Не запустился сам помощник — запись от этого не страдает.
  */
 class KeepAwake {
-  constructor(log) {
+  constructor(log, port) {
     this.log = log;
+    this.port = port;
     this.proc = null;
   }
 
@@ -130,7 +132,7 @@ class KeepAwake {
     if (!on) {
       const p = this.proc;
       this.proc = null;
-      try { p.stdin.end(); } catch { /* уже завершился */ }
+      try { p.stdin.end('ok\n'); } catch { /* уже завершился */ }
       return;
     }
     if (process.env.VSD_KEEP_AWAKE === '0' || process.platform !== 'win32') return;
@@ -140,7 +142,10 @@ class KeepAwake {
     const args = own ? ['--keep-awake'] : ['-NoProfile', '-NonInteractive', '-Command', STAY_AWAKE];
     let p;
     try {
-      p = spawn(own ? exe : 'powershell.exe', args, { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+      p = spawn(own ? exe : 'powershell.exe', args, {
+        windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], env: { ...process.env, VSD_PORT: String(this.port) },
+        detached: own, // остальные помощники Windows закрывает вместе с сервером, а этот должен его пережить
+      });
     } catch (e) {
       this.log('keep awake', e.message);
       return;

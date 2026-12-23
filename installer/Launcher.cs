@@ -6,7 +6,7 @@
 //   CameraMonitor.exe --stop --quiet — то же, но без вопросов и окон
 //   CameraMonitor.exe --server-only  — только запустить сервер, без вопросов и окон (для проверок)
 //   CameraMonitor.exe --keep-awake   — не давать компьютеру уснуть, пока открыт стандартный ввод (так его запускает
-//                                      сервер на время записи)
+//                                      сервер на время записи), а если сервер пропал посреди записи — запустить его снова
 // Код завершения: 0 — сделано, 1 — не получилось, 2 — отменил пользователь.
 // Порт — 8770 или из переменной VSD_PORT.
 using System;
@@ -298,17 +298,22 @@ static class Launcher
     {
         // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED. Действует, пока жив этот поток, — поэтому, даже если
         // сервер пропадёт, компьютер снова сможет уснуть: ввод закроется, и программа завершится.
-        if (SetThreadExecutionState(0x80000003) == 0) return Failed;
+        SetThreadExecutionState(0x80000003);
+        bool finished = false;
         try
         {
             using (Stream input = Console.OpenStandardInput())
             {
                 byte[] buf = new byte[256];
-                while (input.Read(buf, 0, buf.Length) > 0) { }
+                while (input.Read(buf, 0, buf.Length) > 0) finished = true; // сервер прощается, когда запись закончена
             }
         }
         catch (IOException) { }
-        return Done;
+        if (finished) return Done;
+        // Ввод закрылся без прощания: сервер аварийно завершился посреди записи. Поднимаем его снова — окно подключится
+        // к нему само, а из недописанного файла он соберёт видео.
+        quiet = true;
+        return Start() == null ? Done : Failed;
     }
 
     // ---------------- Сообщения ----------------
