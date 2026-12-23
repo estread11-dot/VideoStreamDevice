@@ -15,6 +15,7 @@ import android.text.style.ForegroundColorSpan
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -27,11 +28,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.core.widget.doAfterTextChanged
 import com.example.videostreamdevice.databinding.ActivityMonitorBinding
 import com.google.android.material.button.MaterialButton
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** Режим «Планшет — монитор». */
@@ -88,12 +89,10 @@ class MonitorActivity : AppCompatActivity() {
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val pad = (12 * resources.displayMetrics.density).toInt()
             binding.overlay.setPadding(bars.left + pad, pad, bars.right + pad, bars.bottom + pad)
-            // Поле адреса не должно прятаться под клавиатурой.
+            // Панель кончается над клавиатурой, а не продолжается под ней: тогда поле адреса прокрутится на видное место само.
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            binding.connectPanel.setPadding(bars.left, bars.top, bars.right, max(bars.bottom, ime.bottom))
-            if (ime.bottom > 0 && binding.editHost.hasFocus()) binding.connectPanel.post {
-                binding.connectPanel.requestChildFocus(binding.editHost, binding.editHost)
-            }
+            binding.connectPanel.setPadding(bars.left, bars.top, bars.right, if (ime.bottom > 0) 0 else bars.bottom)
+            binding.connectPanel.updateLayoutParams<ViewGroup.MarginLayoutParams> { bottomMargin = ime.bottom }
             insets
         }
 
@@ -288,7 +287,7 @@ class MonitorActivity : AppCompatActivity() {
         val prev = lastStatus
         lastStatus = st
         if (prev != null) {
-            val recMask = Protocol.FLAG_RECORDING or Protocol.FLAG_PC_RECORDING
+            val recMask = Protocol.FLAG_RECORDING or Protocol.FLAG_PC_RECORDING or Protocol.FLAG_PC_WAITING
             val startMask = Protocol.FLAG_RECORDING_STARTING or Protocol.FLAG_PC_STARTING
             val wasRec = prev.flags and recMask != 0
             val wasStarting = prev.flags and startMask != 0
@@ -407,17 +406,22 @@ class MonitorActivity : AppCompatActivity() {
         val flags = st?.flags ?: 0
         val recording = flags and Protocol.FLAG_RECORDING != 0
         val saving = flags and Protocol.FLAG_SAVING != 0
-        val pcRecording = flags and (Protocol.FLAG_PC_RECORDING or Protocol.FLAG_PC_STARTING) != 0
+        // Компьютер пропал из сети, но телефон снимает и ждёт его: запись продолжается.
+        val pcWaiting = flags and Protocol.FLAG_PC_WAITING != 0
+        val pcRecording = pcWaiting || flags and (Protocol.FLAG_PC_RECORDING or Protocol.FLAG_PC_STARTING) != 0
         val starting = flags and Protocol.FLAG_RECORDING_STARTING != 0
         // Связь пропала во время записи: сама запись от связи не зависит, но подтвердить это сейчас нечем.
-        val lostRecording = st == null && flagsBeforeLoss and Protocol.FLAG_RECORDING != 0
-        val lostPcRecording = st == null && flagsBeforeLoss and Protocol.FLAG_PC_RECORDING != 0
+        // (Если экран камеры на телефоне закрыли или запись уже сохранялась, продолжаться она не может.)
+        val unsure = st == null && client?.cameraClosed != true
+        val lostRecording = unsure && flagsBeforeLoss and (Protocol.FLAG_RECORDING or Protocol.FLAG_SAVING) == Protocol.FLAG_RECORDING
+        val lostPcRecording = unsure && flagsBeforeLoss and (Protocol.FLAG_PC_RECORDING or Protocol.FLAG_PC_WAITING) != 0
         val lost = lostRecording || lostPcRecording
         binding.txtRec.isVisible = recording || pcRecording || lost
         binding.recFrame.isVisible = recording || pcRecording || lost
         binding.txtRec.text = when {
             saving -> "СОХРАНЕНИЕ  ${NetUtils.formatDuration(st!!.recordingMs)}"
             recording -> "● ЗАПИСЬ  ${NetUtils.formatDuration(st!!.recordingMs)}"
+            pcWaiting -> "● СЪЁМКА ИДЁТ, ЖДЁМ КОМПЬЮТЕР"
             pcRecording -> "● ЗАПИСЬ НА КОМПЬЮТЕР"
             lostRecording -> "● ЗАПИСЬ — НЕТ СВЯЗИ"
             lostPcRecording -> "● ЗАПИСЬ НА КОМПЬЮТЕР — НЕТ СВЯЗИ"
@@ -438,7 +442,7 @@ class MonitorActivity : AppCompatActivity() {
         binding.txtLost.text = when {
             state == StreamClient.State.CONNECTING -> "Подключение к $host…"
             state == StreamClient.State.RECONNECTING ->
-                stateDetail + (if (lostRecording) "\nЗапись в память телефона от связи не зависит и продолжается." else "") +
+                stateDetail + (if (lostRecording) "\nЗапись от связи не зависит: пока на телефоне открыт экран камеры, она идёт." else "") +
                     (if (hasFrame) "\nНа экране последний полученный кадр." else "")
             !hasFrame -> "Подключено. Ожидание изображения с камеры…"
             stale -> "Изображение не обновляется ${(now - lastFrameAt) / 1000} с…"
@@ -489,6 +493,7 @@ class MonitorActivity : AppCompatActivity() {
                 sb.append(when {
                     saving -> "  •  видео сохраняется"
                     recording -> "  •  идёт запись"
+                    pcWaiting -> "  •  компьютер без связи, съёмка идёт"
                     pcRecording -> "  •  запись на компьютер"
                     else -> "  •  запись не идёт"
                 })

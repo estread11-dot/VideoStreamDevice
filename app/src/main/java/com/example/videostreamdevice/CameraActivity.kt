@@ -57,6 +57,7 @@ import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
@@ -193,6 +194,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
     private var pcViewer = 0
     /** Запись на компьютер просят, а камера ещё открывается: начнём, как только она будет готова. */
     private var pcAwaitCamera = false
+    /** Запись остановили кнопкой на телефоне, пока компьютер был без связи: вернувшись, он её не возобновит. */
+    private var pcStoppedHere = false
     /** Сжатие для записи на компьютер: Protocol.PC_CODEC_H264 или PC_CODEC_HEVC. */
     @Volatile private var pcCodec = Protocol.PC_CODEC_H264
     /** Номер записи на компьютер (см. StreamServer.startRecording). */
@@ -339,7 +342,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
 
         binding.btnRecord.setOnClickListener {
             when {
-                pcState == PcState.SUSPENDED -> stopPcRecording(chime = true) // компьютер пропал, ждать его не хотят
+                pcState == PcState.SUSPENDED -> stopWithoutComputer()
                 phoneRecBusy -> stopPhoneRecording()
                 else -> requestPhoneRecording()
             }
@@ -431,6 +434,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         server.stop()
         viewersText = ""
         wifi.release()
+        if (main.hasCallbacks(hideMessageLater)) hideMessage() // иначе убрать его потом будет некому
         main.removeCallbacksAndMessages(null)
         super.onStop()
     }
@@ -824,7 +828,10 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             // Посреди записи сжатие не меняем: части в H.265 и H.264 в один файл не склеить.
             if (wantHevc && !hevc && encoderFailures > 0) break
             if (e.start()) {
-                if (wantHevc && !hevc) main.post { showMessage("Сжатие H.265 не запустилось — запись на компьютер идёт в H.264.") }
+                if (wantHevc && !hevc) {
+                    pcCodec = Protocol.PC_CODEC_H264 // и до конца записи, даже если кодировщик придётся перезапустить
+                    main.post { showMessage("Сжатие H.265 не запустилось — запись на компьютер идёт в H.264.") }
+                }
                 pcVideoSize = "${max(w, h)}×${min(w, h)}, ${if (hevc) "H.265" else "H.264"}"
                 return e
             }
@@ -1082,7 +1089,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
                 future.get()
             } catch (e: Exception) {
                 Log.w(TAG, "enableTorch($on)", e)
-                if (on && torchWanted && cameraOpen) {
+                val replaced = e.cause is CameraControl.OperationCanceledException // её сменила следующая команда
+                if (on && torchWanted && cameraOpen && !replaced) {
                     showMessage("Не удалось включить подсветку. Возможно, телефон перегрелся или батарея почти разряжена.")
                 }
             }
@@ -1797,6 +1805,8 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
                 // Прошлую запись компьютер бросил (связь пропадала): новая — в нынешней ориентации.
                 if (pcState == PcState.SUSPENDED) { mic.stop(); stopEncoder(); rotationFrozen = false }
                 main.removeCallbacks(pcSuspendTimeout)
+                main.removeCallbacks(dropPcRest)
+                pcStoppedHere = false
                 pcState = PcState.STARTING
                 pcViewer = viewer
                 pcHeight = height
@@ -1809,6 +1819,17 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
             }
             2 -> {
                 // Компьютер переподключился и продолжает ту же запись — без сигнала.
+                if (pcState == PcState.IDLE && pcStoppedHere) {
+                    if (server.resumeRecording(viewer)) main.removeCallbacks(dropPcRest) // досылаем снятое без него
+                    server.notice(viewer, "Запись остановили кнопкой на телефоне.")
+                    return
+                }
+                if (pcState == PcState.ACTIVE && viewer != pcViewer && server.hasPartOfRecording(viewer)) {
+                    // Он вернулся с другим адресом (кабель → Wi‑Fi) раньше, чем закрылось старое подключение.
+                    pcViewer = viewer
+                    server.resumeRecording(viewer)
+                    return
+                }
                 if (phoneRecBusy || torchTestJob != null || pcState == PcState.ACTIVE || pcState == PcState.STARTING) {
                     if (viewer != pcViewer) server.notice(viewer, "Телефон занят другой записью.")
                     return
@@ -1885,16 +1906,29 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         refreshUi()
     }
 
+    /** «Остановить запись», пока компьютер без связи. Снятое ждёт его ещё полминуты, но съёмка не возобновится. */
+    private fun stopWithoutComputer() {
+        pcStoppedHere = true
+        stopPcRecording(chime = true, keepRest = true)
+        main.postDelayed(dropPcRest, PC_SUSPEND_MS)
+        showMessage("Запись остановлена. Если компьютер вернётся на связь в ближайшие 30 секунд, он получит всё, что снято без него.",
+            hideAfterMs = PC_SUSPEND_MS)
+    }
+
+    private val dropPcRest = Runnable { server.dropRecording() }
+
     private val pcSuspendTimeout = Runnable {
         stopPcRecording(chime = true)
         showMessage("Компьютер не вернулся на связь — запись на компьютер остановлена.")
     }
 
-    private fun stopPcRecording(chime: Boolean) {
+    /** @param keepRest снятое без связи пока не выбрасывать: компьютер может за ним вернуться */
+    private fun stopPcRecording(chime: Boolean, keepRest: Boolean = false) {
         main.removeCallbacks(beginPcCapture)
         main.removeCallbacks(pcSuspendTimeout)
         pcAwaitCamera = false
         if (pcState == PcState.IDLE) return
+        if (pcState == PcState.SUSPENDED && !keepRest) server.dropRecording()
         pcState = PcState.IDLE
         pcViewer = 0
         if (!isRecording) tickerZeroMs = 0L
@@ -2006,11 +2040,13 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         val torch = binding.btnTorch
         torch.isEnabled = hasFlash && camera != null && !testing
         // Кнопка честно показывает, если камера сообщает, что фонарик на самом деле не горит.
-        torch.text = when {
-            torchProblem() -> getString(R.string.torch_not_lit)
-            torchOn -> getString(R.string.torch_on)
-            else -> getString(R.string.torch)
-        }
+        // На узком экране длинная подпись отняла бы место у кнопки записи.
+        val narrow = resources.configuration.screenWidthDp < 480
+        torch.setText(when {
+            torchProblem() -> if (narrow) R.string.torch_not_lit_short else R.string.torch_not_lit
+            torchOn -> if (narrow) R.string.torch_on_short else R.string.torch_on
+            else -> R.string.torch
+        })
         if (torchOn) {
             val dark = ColorStateList.valueOf(Color.BLACK)
             torch.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.torch_on))
@@ -2087,6 +2123,7 @@ class CameraActivity : AppCompatActivity(), StreamServer.Listener {
         if (orientationMismatch) f = f or Protocol.FLAG_ORIENTATION_MISMATCH
         if (pcState == PcState.ACTIVE) f = f or Protocol.FLAG_PC_RECORDING
         if (pcState == PcState.STARTING) f = f or Protocol.FLAG_PC_STARTING
+        if (pcState == PcState.SUSPENDED) f = f or Protocol.FLAG_PC_WAITING
         if (cameraOpen && (videoCapture != null || pcBinding)) f = f or Protocol.FLAG_CAMERA_READY
         f = f or Protocol.FLAG_H264
         if (hevcAvailable) f = f or Protocol.FLAG_HEVC

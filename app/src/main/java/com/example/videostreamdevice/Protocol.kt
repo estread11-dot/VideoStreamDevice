@@ -141,6 +141,8 @@ object Protocol {
     /** Обрыв связи не прерывает запись на компьютер: телефон снимает дальше и досылает снятое
      *  (MSG_PC_RESUME), а конец записи отмечает VIDEO_END. */
     const val FLAG_PC_RESUME = 65536
+    /** Компьютер, на который идёт запись, пропал из сети: телефон продолжает снимать и ждёт его. */
+    const val FLAG_PC_WAITING = 131072
 
     const val MAX_IN_FLIGHT = 2
     const val MAX_PAYLOAD = 8 * 1024 * 1024

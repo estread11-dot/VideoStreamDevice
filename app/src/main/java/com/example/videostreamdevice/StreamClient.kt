@@ -2,12 +2,15 @@ package com.example.videostreamdevice
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -57,6 +60,11 @@ class StreamClient(private val host: String, private val port: Int, private val 
     private var foreign = false
     /** Такого имени в сети нет (опечатка в адресе). */
     private var unknownHost = false
+    /** Отказов в подключении подряд: телефон в сети, но никто не ждёт зрителей. */
+    private var refusals = 0
+    /** Экран камеры на телефоне закрыт (а не просто пропала связь): запись, если она шла, закончена. */
+    val cameraClosed: Boolean get() = closed
+    @Volatile private var closed = false
 
     /** Команда телефону (MSG_TORCH, MSG_PHONE_RECORD …). Сеть — не в главном потоке. */
     fun sendCommand(type: Int, value: Long) {
@@ -93,6 +101,8 @@ class StreamClient(private val host: String, private val port: Int, private val 
                 runSession(s)
             } catch (e: Exception) {
                 unknownHost = e is UnknownHostException
+                refusals = if (isRefusal(e)) refusals + 1 else 0
+                closed = refusals >= REFUSALS
                 Log.i(TAG, "session ended: ${e.message}")
             } finally {
                 try { socket?.close() } catch (_: Exception) {}
@@ -110,12 +120,17 @@ class StreamClient(private val host: String, private val port: Int, private val 
     private fun describeAttempt(): String = when {
         foreign -> "По адресу $host отвечает не приложение-камера. Проверьте адрес на экране телефона (попытка $attempt)…"
         unknownHost -> "Адрес «$host» не найден. Проверьте, как он написан на экране телефона (попытка $attempt)…"
+        closed && wasConnected -> "Телефон в сети, но экран камеры на нём закрыт. Если шла запись, она закончена и сохранена."
+        closed -> "Устройство $host в сети, но камера на нём не открыта.\nОткройте на телефоне «Телефон — камера»."
         attempt == 0 -> "Подключение к $host…"
         wasConnected -> "Нет связи с телефоном. Переподключение (попытка $attempt)…"
         attempt < 3 -> "Телефон $host пока не отвечает (попытка $attempt)…"
         else -> "Телефон $host не отвечает (попытка $attempt).\n" +
             "Откройте на нём «Телефон — камера» и проверьте, что оба устройства в одной сети Wi-Fi."
     }
+
+    private fun isRefusal(e: Exception) =
+        e is ConnectException && (e.cause as? ErrnoException)?.errno == OsConstants.ECONNREFUSED
 
     private class Pending(val jpeg: ByteArray, val rotation: Int, val sentAtMs: Long)
 
@@ -218,5 +233,9 @@ class StreamClient(private val host: String, private val port: Int, private val 
         }
     }
 
-    companion object { private const val TAG = "StreamClient" }
+    companion object {
+        private const val TAG = "StreamClient"
+        /** Один-два отказа бывают, и когда телефон на секунду перезапускает сервер. */
+        private const val REFUSALS = 3
+    }
 }

@@ -248,6 +248,53 @@ class StreamServerTest {
         assertEquals((16L..60L).toList(), got) // ни пропуска, ни повтора
     }
 
+    @Test fun tabletPictureStaysSmoothWhileTheComputerIsAway() {
+        server.start()
+        val (tablet, _) = viewer(2)
+        val (pc, id) = viewer(3)
+        assertEquals(1, server.startRecording(id))
+        server.offerVideo(1, 0, Protocol.VIDEO_CONFIG, 1920, 1080, 90, ByteArray(30))
+        server.offerVideo(1, 1, Protocol.VIDEO_KEY, 1920, 1080, 90, ByteArray(1000))
+        pc.waitFor(Protocol.MSG_VIDEO)
+        pc.socket.close()
+        waitUntil("компьютер пропал") { log.events.last() == "-$id" }
+        for (i in 2..61) server.offerVideo(1, i * 33_333L, 0, 1920, 1080, 90, ByteArray(40_000))
+        assertTrue(server.recordingBacklog > 2_000_000)
+        // Накопленное ждёт компьютера, а не сети: кадры для планшета из-за него не пропускаются.
+        repeat(5) {
+            assertTrue(server.wantsFrame())
+            server.offerFrame(ByteArray(1000), 0, 1)
+            tablet.waitFor(Protocol.MSG_FRAME)
+            waitUntil("планшет подтвердил кадр") { server.viewers().single().framesShown > 0 }
+        }
+    }
+
+    /** Кабель выдернули — тот же компьютер вернулся по Wi‑Fi, а старое подключение ещё «живо». */
+    @Test fun computerWithNewAddressTakesItsRecordingOver() {
+        server.start()
+        val (cable, a) = viewer(2)
+        val (other, b) = viewer(3)
+        server.startRecording(a)
+        server.offerVideo(1, 0, Protocol.VIDEO_CONFIG, 1920, 1080, 90, ByteArray(30))
+        for (i in 30..60) server.offerVideo(1, i * 33_333L, if (i % 30 == 0) Protocol.VIDEO_KEY else 0, 1920, 1080, 90, ByteArray(1000))
+        repeat(20) { cable.waitFor(Protocol.MSG_VIDEO) }
+        val (wifi, c) = viewer(4)
+        wifi.send(Protocol.MSG_PC_RESUME, 40 * 33_333L)
+        other.send(Protocol.MSG_PC_RESUME, 7 * 33_333L) // кадр прошлой записи: это другой компьютер
+        wifi.send(Protocol.MSG_PC_RECORD, 2); other.send(Protocol.MSG_PC_RECORD, 2)
+        waitUntil("команды") { log.events.count { it.startsWith("cmd ") } == 2 }
+        assertTrue(server.hasPartOfRecording(c))
+        assertFalse(server.hasPartOfRecording(b))
+        assertTrue(server.resumeRecording(c))
+        val frames = ArrayList<Long>()
+        while (frames.lastOrNull() != 60 * 33_333L) {
+            val body = java.nio.ByteBuffer.wrap(wifi.waitFor(Protocol.MSG_VIDEO).second)
+            val pts = body.long
+            if (body.int and Protocol.VIDEO_CONFIG == 0) frames += pts
+        }
+        assertEquals((41L..60L).map { it * 33_333L }, frames)
+    }
+
     @Test fun slowViewerDoesNotHoldUpTheOther() {
         server.start()
         val (slow, _) = viewer(2)

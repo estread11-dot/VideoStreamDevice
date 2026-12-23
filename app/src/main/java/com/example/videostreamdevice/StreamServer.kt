@@ -106,8 +106,9 @@ class StreamServer(
 
     /** Стоит ли кодировать новый кадр: есть зритель, который успевает его показать. */
     fun wantsFrame(): Boolean {
-        // Видео записи ждёт сети — картинку для окон передаём пореже: запись важнее.
-        if (recording.videoBytes > BUSY_BYTES && clock() - frameOfferedAt < BUSY_FRAME_INTERVAL_MS) return false
+        // Видео записи ждёт сети — картинку для окон передаём пореже: запись важнее. (Если оно ждёт не сети,
+        // а возвращения компьютера, сеть свободна.)
+        if (recorder != null && recording.videoBytes > BUSY_BYTES && clock() - frameOfferedAt < BUSY_FRAME_INTERVAL_MS) return false
         return sessions.any { it.canAcceptFrame() }
     }
     @Volatile private var frameOfferedAt = 0L
@@ -130,7 +131,7 @@ class StreamServer(
     fun resumeRecording(viewer: Int): Boolean {
         val exact = synchronized(sessionLock) {
             val s = sessions.firstOrNull { it.id == viewer } ?: return false
-            if (!recording.isOpen) return false
+            if (!recording.canResume) return false
             recorder = s
             recording.attach(s, s.receivedUs).also { s.wake() }
         }
@@ -138,11 +139,17 @@ class StreamServer(
         return true
     }
 
+    /** У зрителя [viewer] уже есть часть нынешней записи: это тот же компьютер, просто с новым подключением. */
+    fun hasPartOfRecording(viewer: Int): Boolean = sessions.any { it.id == viewer && recording.covers(it.receivedUs) }
+
     /** Запись [id] остановлена. Снятое, но ещё не отправленное досылается, затем приходит отметка конца. */
     fun finishRecording(id: Int) {
         recording.finish(id)
         recorder?.wake()
     }
+
+    /** Компьютер за остатком записи не вернётся. */
+    fun dropRecording() = recording.clear()
 
     /** Сколько сжатого видео ждёт отправки, байт. */
     val recordingBacklog: Long get() = recording.videoBytes

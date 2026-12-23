@@ -21,7 +21,9 @@
     <string name="recording_on_pc_short">На ПК</string>
     <string name="torch">Подсветка</string>
     <string name="torch_on">Подсветка вкл.</string>
+    <string name="torch_on_short">Вкл.</string>
     <string name="torch_not_lit">Подсветка: не горит!</string>
+    <string name="torch_not_lit_short">Не горит!</string>
     <string name="torch_test">Проверить подсветку</string>
     <string name="orientation_warning">Телефон повёрнут иначе, чем в начале записи: в видео кадр будет повёрнут. Чтобы снимать в новой ориентации, остановите запись и начните заново.</string>
     <string name="mirror">Зеркально</string>

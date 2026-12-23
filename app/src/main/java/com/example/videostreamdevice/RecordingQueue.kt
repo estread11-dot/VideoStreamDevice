@@ -19,6 +19,8 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
     ) {
         val isConfig: Boolean get() = frameFlags and Protocol.VIDEO_CONFIG != 0
         val isKey: Boolean get() = frameFlags and Protocol.VIDEO_KEY != 0
+        /** Отметка конца записи: кадра в ней нет. */
+        val isEnd: Boolean get() = frameFlags and Protocol.VIDEO_END != 0
     }
 
     private val audio = ArrayDeque<Audio>()
@@ -31,6 +33,8 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
     /** Следующим можно принять только ключевой кадр: без него остальные не раскодировать. */
     private var needKey = true
     private var opened = false
+    /** Время первого кадра нынешней записи. */
+    private var firstUs = NO_FRAMES
     private var owner: Any? = null
     /** Номер текущей записи: опоздавшие кадры и остановка прошлой записи новую не заденут. */
     private var current = 0
@@ -46,16 +50,19 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
         return ++current
     }
 
-    /** Запись [id] остановлена: новое не принимается, получателю досылается остаток и отметка конца. */
+    /**
+     * Запись [id] остановлена: новое не принимается, получателю досылается остаток и отметка конца.
+     * Если получатель сейчас без связи, остаток ждёт его возвращения или [clear].
+     */
     @Synchronized fun finish(id: Int) {
         if (!opened || id != current) return
         opened = false
-        if (owner == null) clear()
-        else video.addLast(Video(0, Protocol.VIDEO_END, 0, 0, 0, ByteArray(0)))
+        video.addLast(Video(0, Protocol.VIDEO_END, 0, 0, 0, ByteArray(0)))
     }
 
     @Synchronized fun clear() {
         opened = false
+        firstUs = NO_FRAMES
         owner = null
         config = null
         needKey = true
@@ -64,7 +71,11 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
         videoBytes = 0; sentBytes = 0
     }
 
-    @get:Synchronized val isOpen: Boolean get() = opened
+    /** Запись идёт, или от остановленной ещё остался неотправленный конец. */
+    @get:Synchronized val canResume: Boolean get() = opened || video.isNotEmpty()
+
+    /** Кадр с таким временем — из нынешней записи: компьютер, у которого он есть, её уже получал. */
+    @Synchronized fun covers(ptsUs: Long): Boolean = opened && firstUs != NO_FRAMES && ptsUs >= firstUs
 
     /**
      * Дальше куски получает [newOwner]. [receivedUs] — время последнего кадра, который у него уже есть:
@@ -81,14 +92,20 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
             else -> sentVideo.toList()
         }
         for (v in again.asReversed()) if (!v.isConfig) { video.addFirst(v); videoBytes += v.data.size }
-        if (last < 0) while (video.isNotEmpty() && !video.first().isKey) videoBytes -= video.removeFirst().data.size
+        if (last < 0) while (video.isNotEmpty() && !video.first().isKey && !video.first().isEnd) {
+            videoBytes -= video.removeFirst().data.size
+        }
         if (last < 0 && video.isEmpty()) needKey = true
         config?.let { video.addFirst(it); videoBytes += it.data.size }
         // Немного звука с запасом: лишнее компьютер обрежет по времени.
         if (told) {
             for (a in sentAudio.asReversed()) if (a.captureTimeUs > receivedUs - 1_000_000) audio.addFirst(a)
         }
+        // Последний полученный кадр помним и дальше: если связь снова пропадёт раньше, чем дойдёт хоть один новый,
+        // компьютер назовёт то же место.
+        val seen = sentVideo.getOrNull(last)
         sentAudio.clear(); sentVideo.clear(); sentBytes = 0
+        if (seen != null) { sentVideo.addLast(seen); sentBytes = seen.data.size.toLong() }
         return !needKey
     }
 
@@ -107,6 +124,7 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
         if (v.isConfig) config = v
         if (v.isKey) needKey = false
         if (needKey && !v.isConfig) return true
+        if (firstUs == NO_FRAMES && !v.isConfig) firstUs = v.ptsUs
         video.addLast(v)
         videoBytes += v.data.size
         if (videoBytes <= maxVideoBytes) return true
@@ -135,7 +153,7 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
         if (owner !== who) return null
         val v = video.removeFirstOrNull() ?: return null
         videoBytes -= v.data.size
-        if (v.frameFlags and Protocol.VIDEO_END != 0) { clear(); return v }
+        if (v.isEnd) { clear(); return v }
         sentVideo.addLast(v)
         sentBytes += v.data.size
         while (sentBytes > SENT_VIDEO_BYTES && sentVideo.size > 1) sentBytes -= sentVideo.removeFirst().data.size
@@ -145,6 +163,7 @@ class RecordingQueue(private val maxVideoBytes: Long = MAX_VIDEO_BYTES) {
     companion object {
         /** Компьютер не сообщил, что у него уже есть. */
         const val NOT_TOLD = Long.MIN_VALUE
+        private const val NO_FRAMES = Long.MAX_VALUE
         /** ~20 с Full HD в H.264 и ~30 с в H.265. */
         const val MAX_VIDEO_BYTES = 24L * 1024 * 1024
         /** 40 с звука кусками по 40 мс. */
